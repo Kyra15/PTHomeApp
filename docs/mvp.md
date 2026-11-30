@@ -12,8 +12,8 @@ needed to release a useful, functional product for both of the app's primary use
 
 The MVP will allow **patients** recovering from a musculoskeletal injury to **complete their
 clinician-assigned home exercise program on schedule, with real-time motion tracking and
-feedback**, by using the app's scheduled exercise delivery, guided exercise session, push
-notification reminders, and streak-tracking features.
+feedback**, by using the app's scheduled exercise delivery, guided exercise session, and streak-tracking
+features. (Push notification reminders were cut on Nov 9; see F06.)
 
 The MVP will allow **admins** (nurses/clinical staff) to **assign and adjust a structured,
 scheduled exercise program for each patient and remotely monitor adherence and exercise
@@ -33,7 +33,7 @@ Each feature has a stable ID used consistently across `mvp.md`, `features.md`, a
 | F03 | Patient Home Dashboard | Patient | Landing screen showing today's assigned exercises, streak, and quick stats. |
 | F04 | Scheduled Exercise Delivery | Patient | The app surfaces the right exercises on the right days, based on the schedule an admin set. |
 | F05 | Guided Exercise Session | Patient | The core flow: instructions, then live rep counting, ROM measurement, and form feedback using the iPhone's accelerometer and gyroscope, then a summary. |
-| F06 | Push Notification Reminders | Patient | Reminders to complete scheduled exercises, and a warning when a streak is at risk. |
+| F06 | Push Notification Reminders | Patient | ~~Reminders to complete scheduled exercises, and a warning when a streak is at risk.~~ **Cut Nov 9** (needs a paid Apple developer account). |
 | F07 | Streaks & Rewards | Patient | Tracks consecutive days of completed exercise and awards simple milestone badges. |
 | F08 | Progress & Adherence History | Patient | A patient's own view of their adherence rate, range-of-motion trend, and past sessions. |
 | F09 | Patient Roster Dashboard | Admin | An admin's home view of all assigned patients, with adherence and alerts at a glance. |

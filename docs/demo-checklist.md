@@ -182,7 +182,7 @@ Other build errors you might hit next:
   still see the message, `ios/` is old: check that `ios/HomePTCoach/AppDelegate.swift` contains `class SceneDelegate`.
 - **Nothing in Metro's logs**: a *debug* build downloads its JavaScript from your Mac every time it opens. Make
   sure the `npx expo start` terminal is running, the phone is on the same Wi-Fi as the Mac, and Settings →
-  Privacy & Security → Local Network → *Home PT Coach* is ON. Or use a Release build (below), which doesn't need
+  Privacy & Security → Local Network → *Kinetic* is ON. Or use a Release build (below), which doesn't need
   the Mac at all.
 - **To see why it crashed**: `open ios/HomePTCoach.xcworkspace`, pick your iPhone at the top, press ⌘R, and
   read the bottom console when it stops. On the phone itself, crash reports are in Settings → Privacy & Security →
@@ -243,29 +243,32 @@ Press Ctrl+C in each terminal. Next time, run only the **Every time** commands.
 
 ## The day before
 
-- [ ] **Database:** migrations `0001`–`0008` have been run in the Supabase SQL Editor (the program editor needs no
-      new migration). `backend/supabase/tests_rls.sql` should return every row `passed = true`.
-- [ ] **Backend:** redeploy on Render so the new `/therapist/patients…` endpoints exist. Check
-      `https://<backend>/health` says `"supabase": "connected"`.
+- [ ] **Database:** migrations `0001`–`0009` have been run in the Supabase SQL Editor.
+      `backend/supabase/tests_rls.sql` should return every row `passed = true`.
+- [ ] **Backend:** redeploy on Render. Check `https://<backend>/health` says `"supabase": "connected"` and
+      `"schema_version": 9` with no `warning`.
 - [ ] **Portal:** `admin-web/.env.local` has the Supabase URL, publishable key and `VITE_API_BASE_URL` = the Render
       URL. Run `npm run dev` (or redeploy it). Backend `CORS_ORIGINS` must include the portal's URL.
 - [ ] **iPhone app:** `.env.local` (copy `.env.example`) uses the **Render URL** for `EXPO_PUBLIC_API_BASE_URL` —
       `127.0.0.1` on a phone means the phone itself. Use a real iPhone: the simulator has no motion sensors.
-- [ ] **Confirmation emails:** Supabase → Authentication → Providers → Email → *Confirm email* is ON, so a new
-      patient has to tap a link before signing in. Supabase's built-in email sender is heavily rate-limited, so
-      either do the patient sign-up beforehand, set up custom SMTP (Resend works) under Authentication → SMTP, or use
-      the backup script below.
+- [ ] **Confirmation emails:** Supabase → Authentication → Sign In / Providers → Email → *Confirm email* is ON, so a
+      new patient **and a new clinician** have to tap a link before signing in (the server refuses clinician sign-ups
+      while it's off). Supabase's built-in email sender is heavily rate-limited, so either make both accounts
+      beforehand, set up custom SMTP (Resend works) under Authentication → SMTP, or use the backup script below.
+- [ ] **Phone clock:** set to automatic. Sessions are only accepted for the phone's real today.
 - [ ] Rehearse once end to end with throwaway emails.
 
 ## 2 minutes before
 
-- [ ] Open `https://<backend>/health` — Render's free tier sleeps and the first request takes ~50 s.
+- [ ] Open `https://<backend>/health` — Render's free tier sleeps and the first request takes ~50 s. (The app and
+      portal now say "Waking up the server" instead of spinning silently, but it's nicer to have it awake.)
 - [ ] Portal open on the sign-in page; app open on the Welcome screen; phone volume up (rep counts are spoken).
 
 ## Run of show
 
-1. **Doctor account (portal)** — *Create a clinician account*: name, email, password, office. You land on an empty
-   Patient Roster.
+1. **Doctor account (portal)** — *Create a clinician account*: name, email, password (8+), and *Set up a new office*.
+   "Check your email" shows the office's join code → open the confirmation email → *Sign in*. You land on an empty
+   Patient Roster with your office card (join code) at the top.
 2. **Patient account (app)** — *Create Account* → "Almost done! Check your email…" → tap the link in the email →
    *Sign In*. The dashboard says "No exercises yet".
 3. **Invite (portal)** — *Invite Patient* → patient's email → *Send invitation*. The code is shown (and emailed if
@@ -296,7 +299,7 @@ To skip the invite flow and give an account you already made in the app a doctor
 
 1. Make the doctor account if you don't have one: sign up in the portal, **or** Supabase dashboard →
    Authentication → Users → *Add user* → *Create new user* → email + password, tick **Auto Confirm User**.
-2. Supabase dashboard → SQL Editor → New query → paste `backend/supabase/dev_link_patient.sql`.
+2. Supabase dashboard → SQL Editor → New query → paste `backend/scripts/dev/dev_link_patient.sql`.
 3. Replace `PATIENT_EMAIL@example.com` (2 places) with your app account's email and `DOCTOR_EMAIL@example.com`
    with the doctor's. Click **Run**. The table at the bottom lists the 4 exercises now assigned.
 4. In the app, pull down on the dashboard to refresh. The doctor can sign in to the portal and edit the program.

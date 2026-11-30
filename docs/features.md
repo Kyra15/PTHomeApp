@@ -41,7 +41,7 @@ my patients' programs without exposing that functionality in the patient-facing 
 
 **Expected behavior:**
 1. Admins use a distinct sign-in surface (separate portal/URL from the patient app).
-2. Admins create their own account in the portal (name, work email, password, optional office name); the role is assigned by the server, and an admin only ever sees patients linked to them.
+2. Admins create their own account in the portal (name, work email, password, and an office: join one with its code, create one, or skip) and confirm their email before signing in; the role is assigned by the server, and an admin only ever sees patients linked to them.
 3. On successful sign-in, the admin is taken to the Patient Roster Dashboard (F09).
 4. Sessions persist per standard web session handling; admin can sign out explicitly.
 
@@ -143,6 +143,9 @@ present.
 ---
 
 ## F06 — Push Notification Reminders
+
+> **Cut from the MVP (Nov 9).** A free Apple ID can't use the Push Notifications capability, so the app has no
+> push code and the backend's push endpoints were removed (Nov 30). Kept here as the spec for later.
 
 **Name:** Push Notification Reminders
 
@@ -350,7 +353,7 @@ code, and to be able to work with more than one doctor.
 3. The Invitations page lists every invitation as Pending, Not accepted (expired / declined / cancelled) or
    Activated (accepted); pending ones can be resent (which also renews an expired one) or cancelled.
 4. A patient must confirm their email before they can accept; the code only works for the email it was sent to.
-5. If the email already belongs to an app user, they also get a push notification, and the invitation appears
+5. If the email already belongs to an app user, the invitation also appears
    on their Home Dashboard to accept or decline (no code needed).
 6. A patient can be linked to several doctors; each doctor's prescribed activities are shown separately.
 7. A therapist can transfer a patient to another therapist in the same office; the exercises they prescribed

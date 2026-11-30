@@ -54,7 +54,7 @@ streak, adherence, and progress data are all updated.
 **Starting point:** Patient has a scheduled exercise today and has not yet completed it by the
 default reminder time.
 
-- app - sends a push notification reminding the patient to do today's exercise [F06]
+- app - (cut from the MVP) would send a push notification reminding the patient to do today's exercise [F06]
 - user - taps the notification
 - app - opens directly to the relevant exercise's pre-exercise instructions screen [F05] [F06]
 - user - continues into Flow 2 from the "Start Exercise" step
@@ -163,12 +163,12 @@ has recorded guidance for the care team's records.
 
 ## Flow 9 — Patient: Accept a Doctor's Invitation
 
-**Starting point:** Patient received an invite email (new user) or a push notification (existing user).
+**Starting point:** Patient received an invite email (new and existing users; existing users also see it in the app).
 
 - user - (new user) installs the app, signs up with the invited email, and confirms it via the email link [F01]
 - user - taps the link in the invite email, or opens Connect with a doctor and types the code [F14]
 - app - checks the email is confirmed and matches the invitation, then links the patient to the doctor [F14]
-- user - (existing user) taps the push notification, sees the invitation card on the Home Dashboard, and taps Accept [F14]
+- user - (existing user) opens the app, sees the invitation card on the Home Dashboard, and taps Accept [F14]
 - app - shows the doctor under "Prescribed by" with any activities they have prescribed [F03] [F14]
 
 **Outcome:** The patient is on the doctor's roster; a second doctor can be added the same way.

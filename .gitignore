@@ -32,16 +32,23 @@ yarn-error.*
 .DS_Store
 *.pem
 
-# local env files
-.env*.local
+# local env files (secrets)
 .env
+.env*.local
 
 # typescript
 *.tsbuildinfo
 
-# generated native folders
-/ios
-/android
+# Python
+__pycache__/
+.venv/
+.pytest_cache/
+.ruff_cache/
+.coverage
+htmlcov/
 
-# local env files (secrets)
-.env
+# scratch files AI assistants and tools leave behind: share these in a PR or chat, not the repo
+*.patch
+*.diff
+*.rej
+*.orig

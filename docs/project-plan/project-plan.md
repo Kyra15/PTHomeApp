@@ -1,7 +1,10 @@
 # Kinetic — MVP Project Plan
 
+> **Status (Nov 30):** the live status of every task is the `Status` column in [`tasks.csv`](./tasks.csv).
+> What changed from this plan, and why, is in [§4 Changes since the plan](#4-changes-since-the-plan) at the end.
+
 Built from `docs/mvp.md`, `docs/features.md`, `docs/user-flows.md`,
-`docs/system_architecture_document.md`, and `availability.md` (this folder). Task breakdown is
+`docs/system-architecture/`, and `availability.md` (this folder). Task breakdown is
 sized against the ~125–135 effective hours calculated in `availability.md` §4.
 
 ## 0. Assumptions & decisions made to build this plan
@@ -9,7 +12,7 @@ sized against the ~125–135 effective hours calculated in `availability.md` §4
 Two source docs disagreed with each other, so these had to be resolved before tasks could be
 sized. Revisit if they're wrong:
 
-1. **Mobile client: React Native** (per your direction — updated from the earlier native
+1. **Mobile client: React Native** (my decision — updated from the earlier native
    Swift/SwiftUI assumption). `README.md` and `mvp.md` scoped a native app specifically because
    real-time Core Motion access was assumed to need one; with React Native, accelerometer/
    gyroscope access instead goes through a bridge library (e.g. `react-native-sensors`) or a
@@ -18,8 +21,8 @@ sized. Revisit if they're wrong:
    still the only target platform for MVP (per `mvp.md`'s explicit Android exclusion); React
    Native doesn't change that scope, it just leaves the codebase positioned to add Android later
    without a rewrite.
-2. **Backend: Flask** (per your direction — updated from FastAPI). Still Python, still talking
-   to the same Supabase Postgres + RLS design from `system_architecture_document.md`. One real
+2. **Backend: Flask** (my decision — updated from FastAPI). Still Python, still talking
+   to the same Supabase Postgres + RLS design from `docs/system-architecture/`. One real
    consequence: Flask has no built-in async task runner the way FastAPI does, so the scheduled
    reminder job (F06) is planned around **APScheduler running in-process** rather than
    Celery+Redis — enough for MVP scale without adding infrastructure to operate. Hosting
@@ -61,11 +64,11 @@ Effort is in focused hours (i.e., already assumes the 70% efficiency factor from
 
 | Task | Effort | Depends on | Target date | Features | Definition of done |
 |---|---|---|---|---|---|
-| 1.1 Repo structure (`ios/`, `backend/`, `admin-web/`, `docs/`) | 2h | 1.1 | 9/22 | infra | Repo pushed with the folder structure in place and this plan committed under `docs/project-plan/`. |
-| 1.2 React Native project scaffold (iOS target) | 4h | 1.3 (can start before approval finishes) | 9/25 | infra | Blank RN app builds and runs on the iOS simulator via Xcode/CocoaPods; Metro bundler and dev workflow confirmed working. |
+| 1.1 Repo structure (`ios/`, `backend/`, `admin-web/`, `docs/`) | 2h | — | 9/22 | infra | Repo pushed with the folder structure in place and this plan committed under `docs/project-plan/`. |
+| 1.2 React Native project scaffold (iOS target) | 4h | 1.1 | 9/25 | infra | Blank RN app builds and runs on the iOS simulator via Xcode/CocoaPods; Metro bundler and dev workflow confirmed working. |
 | 1.3 Supabase project + core schema + RLS | 5h | 1.1 | 9/29 | all | `users`, `health_profiles`, `exercises`, `plans`, `exercise_logs` tables exist with RLS policies; a test patient row is visible to itself and to a therapist role, not to a different patient. |
-| 1.4 Flask skeleton, deployed | 4h | 1.5 | 10/2 | infra | `/health` returns 200 from a public URL; connects to Supabase successfully; app-factory structure in place so routes aren't all in one file. |
-| 1.5 Auth end-to-end (F01, F02) | 6h | 1.4, 1.6 | 10/6 | F01, F02 | Patient signs in from the iPhone app and reaches an empty dashboard; admin signs in on web and reaches an empty roster. |
+| 1.4 Flask skeleton, deployed | 4h | 1.3 | 10/2 | infra | `/health` returns 200 from a public URL; connects to Supabase successfully; app-factory structure in place so routes aren't all in one file. |
+| 1.5 Auth end-to-end (F01, F02) | 6h | 1.2, 1.4, 1.6 | 10/6 | F01, F02 | Patient signs in from the iPhone app and reaches an empty dashboard; admin signs in on web and reaches an empty roster. |
 | 1.6 Admin web portal scaffold, deployed | 4h | 1.1 | 10/6 | infra | Admin portal live at a URL; shows the sign-in screen. |
 | 1.7 APNs push certificate + test send | 2h | 1.3 | 10/9 | F06 | A manually triggered test push is received on a real or simulator device. |
 | 1.8 Milestone review / buffer | 2h | all above | 10/9 | — | Every M1 row above is checked off; anything unfinished is explicitly rescheduled into M2, not silently dropped. |
@@ -74,13 +77,13 @@ Effort is in focused hours (i.e., already assumes the 70% efficiency factor from
 
 | Task | Effort | Depends on | Target date | Features | Definition of done |
 |---|---|---|---|---|---|
-| 2.1 Home Dashboard UI | 5h | 1.7 | 10/16 | F03 | Dashboard renders real data (today's exercises, streak, quick stats) from a manually seeded test plan; shows the correct empty state with no program assigned. |
+| 2.1 Home Dashboard UI | 5h | 1.5 | 10/16 | F03 | Dashboard renders real data (today's exercises, streak, quick stats) from a manually seeded test plan; shows the correct empty state with no program assigned. |
 | 2.2 Scheduled delivery logic | 4h | 1.5, 1.6 | 10/18 | F04 | API returns the correct exercise list for a given patient/day, verified against 3 different test schedules. |
 | 2.3 Exercise player shell (pre-exercise screen) | 5h | 2.1 | 10/21 | F05 | Instructions screen shows demo placeholder, target sets/reps, and a phone-positioning tip, and transitions into a session on "Start Exercise." |
 | 2.4 Sensor capture via RN bridge | 9h | 2.3 | 10/27 | F05 | Library (e.g. `react-native-sensors`) evaluated against target sample rate on a real device — decision recorded, custom native module fallback used if it can't keep up; accelerometer + gyroscope stream captured and visible (console/log) at the target rate during a live session; pause/resume on backgrounding works. |
 | 2.5 Rep counting & ROM algorithm | 10h | 2.4 | 11/1 | F05 | For 2–3 chosen exercise types (see §0.5), rep count is accurate within ±1 across 5 test runs each, and a per-rep ROM angle is computed and displayed. |
 | 2.6 Live form feedback + session summary | 5h | 2.5 | 11/3 | F05 | "Good form"/"Adjust position" indicator updates live; session summary (reps, avg ROM, form score, duration) is shown and POSTed to `exercise_logs`. |
-| 2.7 Push reminders + streak-at-risk (F06) | 5h | 1.9, 2.2 | 11/5 | F06 | Test patient receives a standard reminder if the day's session is incomplete, and a distinct streak-at-risk push if they have an active streak. |
+| 2.7 Push reminders + streak-at-risk (F06) | 5h | 1.7, 2.2 | 11/5 | F06 | Test patient receives a standard reminder if the day's session is incomplete, and a distinct streak-at-risk push if they have an active streak. |
 | 2.8 Streak tracking (F07) | 3h | 2.6 | 11/6 | F07 | Completing all of a scheduled day's exercises increments a visible streak; missing a fully-scheduled day resets it to zero; a milestone badge appears at a defined threshold. |
 | 2.9 Milestone review / integration test | 3h | all above | 11/6 | — | Full patient flow — sign in → dashboard → complete a real motion-tracked session → streak updates — works without any manual database edits. |
 
@@ -91,8 +94,8 @@ before the break, 3.4 on the last working day before it, and 3.5–3.7 are sched
 
 | Task | Effort | Depends on | Target date | Features | Definition of done |
 |---|---|---|---|---|---|
-| 3.1 Patient Roster Dashboard | 5h | 1.7, 1.8 | 11/13 | F09 | Roster lists ≥3 seeded test patients with correct adherence %, last-session date, and a status flag; empty state with "Add Patient" works with zero patients. |
-| 3.2 Exercise Library + seed data | 4h | 1.8 | 11/15 | F11 | 10–15 seeded exercises, taggable/searchable by body area; empty search state handled. |
+| 3.1 Patient Roster Dashboard | 5h | 1.5, 1.6 | 11/13 | F09 | Roster lists ≥3 seeded test patients with correct adherence %, last-session date, and a status flag; empty state with "Add Patient" works with zero patients. |
+| 3.2 Exercise Library + seed data | 4h | 1.3 | 11/15 | F11 | 10–15 seeded exercises, taggable/searchable by body area; empty search state handled. |
 | 3.3 Program assignment editor | 8h | 3.2 | 11/22 | F10 | Admin builds a program (schedule days + exercises + sets/reps), saves it, and it's blocked from saving with zero exercises; it correctly appears in the patient app starting the next scheduled day. |
 | 3.4 Patient Detail & Progress Review | 5h | 3.1 | 11/24 | F12 | Opening a patient shows profile, current program summary, key stats, ROM trend chart, and recent sessions list; empty state before any sessions exist. |
 | 3.5 Session Data Review | 8h | 2.5, 2.6, 3.4 | 12/1 | F13 | Admin opens a completed session, sees rep-by-rep ROM chart with flagged deviations explained in plain language (or "No issues flagged"), and can save a persisting clinical note. |
@@ -127,3 +130,14 @@ come out of scope — most likely by cutting M4's contingency buffer first, then
 exercise coverage in §0.5, rather than by trying to compress M2 or M3's core build time. Given
 the added risk, it's worth doing 2.4's library evaluation as early as possible so any fallback
 is known well before M2's deadline, not discovered late.
+
+## 4. Changes since the plan
+
+| Date | Change | Why |
+|---|---|---|
+| Oct 12 | Added email invitations, multi-clinician care teams and in-office transfers | Requested for the clinician side; replaced the single `assigned_therapist_id` link |
+| Nov 4 | 3.3 (program editor) shipped 18 days early, with manual check-off activities | Pulled forward to unblock the demo |
+| Nov 9 | Cut push notifications: 1.7 and 2.7 | A free Apple ID "personal team" can't use the Push Notifications capability. Invitations show in-app instead; there is no reminder job, so APScheduler (§0.2) was never added |
+| Nov 22 | Full code review ([`docs/code-review/`](../code-review/)) | Course assignment |
+| Nov 30 | Every review finding fixed (migration 0009, verified clinician sign-up, office join codes, offline-safe session saves, CI…) | See `docs/code-review/README.md`. Counts toward 4.3 deployment hardening; 2.6's form score is now real |
+| Nov 30 | `tasks.csv` dependency fixes: 1.1 no longer depends on itself; 1.4 ↔ 1.5 cycle removed (1.4 needs 1.3); 2.7 pointed at a task 1.9 that doesn't exist (now 1.7); 1.2, 2.1, 3.1 and 3.2 pointed at the wrong tasks after an earlier renumbering. A `Status` column was added | Found in the code review; the file is also plain CSV now (it had spaces before quotes, which broke spreadsheet imports) |
