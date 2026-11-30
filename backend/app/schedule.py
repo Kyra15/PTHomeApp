@@ -67,11 +67,11 @@ def _logs_by_day(logs: list[dict]) -> dict[date, list[dict]]:
 
 
 def done_plan_ids(day_logs: list[dict]) -> set[str]:
-    return {l["plan_id"] for l in day_logs if l.get("plan_id") and l.get("completed", True)}
+    return {lg["plan_id"] for lg in day_logs if lg.get("plan_id") and lg.get("completed", True)}
 
 
 def attempted_plan_ids(day_logs: list[dict]) -> set[str]:
-    return {l["plan_id"] for l in day_logs if l.get("plan_id")}
+    return {lg["plan_id"] for lg in day_logs if lg.get("plan_id")}
 
 
 def day_state(plans: list[dict], by_day: dict[date, list[dict]], d: date) -> dict:
@@ -123,12 +123,12 @@ def rom_change(logs: list[dict], today: date, window: int = ADHERENCE_WINDOW_DAY
     latest avg ROM minus earliest, averaged across exercises. None without enough data."""
     since = today - timedelta(days=window - 1)
     per_ex: dict[str, list[tuple[str, float]]] = {}
-    for l in logs:
-        day = _as_date(l.get("local_date"))
-        rom = l.get("avg_rom_degrees")
+    for lg in logs:
+        day = _as_date(lg.get("local_date"))
+        rom = lg.get("avg_rom_degrees")
         if day is None or rom is None or day < since or day > today:
             continue
-        per_ex.setdefault(str(l.get("exercise_id")), []).append((f"{day.isoformat()} {l.get('completed_at') or ''}", float(rom)))
+        per_ex.setdefault(str(lg.get("exercise_id")), []).append((f"{day.isoformat()} {lg.get('completed_at') or ''}", float(rom)))
     deltas = []
     for rows in per_ex.values():
         if len(rows) >= 2:

@@ -23,7 +23,10 @@ Saving rules (Flow 6):
   * a new manual activity gets its own private exercises row (sensor_mode 'manual', created_by me);
     an existing one may only be edited while it's one of my current plans for this patient
   * only MY plans change — another therapist's prescriptions for the same patient are never touched
-  * the patient gets a best-effort push ("Your program was updated")
+  * start_date must be the clinician's real today (server UTC date ±1 day), so a program can't be
+    back-dated into days the patient is then marked as having missed
+  * the whole edit is applied in ONE database transaction (the save_program() function from migration
+    0009): it either all happens or none of it does
 """
 import uuid
 from datetime import date, timedelta
@@ -32,8 +35,7 @@ from flask import Blueprint, current_app, g, jsonify, request
 
 from .. import schedule as sch
 from ..auth import display_name, require_role
-from ..notify import send_push
-from .program import EXERCISE_COLUMNS, MANUAL, _exercise_public, _local_date, is_manual
+from ..common import EXERCISE_COLUMNS, exercise_public, is_library, is_manual, parse_date, parse_today
 
 bp = Blueprint("care", __name__)
 
@@ -77,7 +79,7 @@ def _is_current(plan: dict, day: date) -> bool:
 
 
 def _last_log(logs: list[dict]) -> dict | None:
-    return max(logs, key=lambda l: (str(l.get("local_date") or ""), str(l.get("completed_at") or "")), default=None)
+    return max(logs, key=lambda lg: (str(lg.get("local_date") or ""), str(lg.get("completed_at") or "")), default=None)
 
 
 def _roster_status(plans: list[dict], logs: list[dict], day: date) -> str:
@@ -89,10 +91,10 @@ def _roster_status(plans: list[dict], logs: list[dict], day: date) -> str:
     if not plans:
         return "none"
     by_day: dict[date, list[dict]] = {}
-    for l in logs:
-        d = sch._as_date(l.get("local_date"))
+    for lg in logs:
+        d = sch._as_date(lg.get("local_date"))
         if d:
-            by_day.setdefault(d, []).append(l)
+            by_day.setdefault(d, []).append(lg)
     for back in range(1, 8):
         s = sch.day_state(plans, by_day, day - timedelta(days=back))
         if s["scheduled"] and not s["complete"]:
@@ -110,7 +112,7 @@ def _plan_public(plan: dict, exercises: dict) -> dict:
         "start_date": str(plan.get("start_date") or "")[:10] or None,
         "status": plan.get("status") or "active",
         "sort_order": plan.get("sort_order") or 0,
-        "exercise": _exercise_public(ex),
+        "exercise": exercise_public(ex),
     }
 
 
@@ -134,7 +136,7 @@ def _program_payload(client, therapist_id: str, patient_id: str, day: date) -> d
         .eq("patient_id", patient_id).gte("local_date", since.isoformat()).execute().data
         or []
     )
-    exercises = _exercises_by_id(client, [p["exercise_id"] for p in plans] + [l["exercise_id"] for l in logs])
+    exercises = _exercises_by_id(client, [p["exercise_id"] for p in plans] + [lg["exercise_id"] for lg in logs])
 
     mine = sorted(
         (p for p in plans if p["therapist_id"] == therapist_id and _is_current(p, day)),
@@ -147,7 +149,7 @@ def _program_payload(client, therapist_id: str, patient_id: str, day: date) -> d
         for t in client.table("users").select("id, first_name, last_name, full_name").in_("id", ids).execute().data or []:
             other_names[t["id"]] = display_name(t)
 
-    recent = sorted(logs, key=lambda l: (str(l.get("local_date") or ""), str(l.get("completed_at") or "")), reverse=True)
+    recent = sorted(logs, key=lambda lg: (str(lg.get("local_date") or ""), str(lg.get("completed_at") or "")), reverse=True)
     last = recent[0] if recent else None
     return {
         "date": day.isoformat(),
@@ -167,18 +169,19 @@ def _program_payload(client, therapist_id: str, patient_id: str, day: date) -> d
         "today": [_plan_public(p, exercises) for p in sch.due_plans(plans, day)],
         "recent_sessions": [
             {
-                "id": l["id"],
-                "local_date": str(l.get("local_date") or "")[:10],
-                "completed_at": l.get("completed_at"),
-                "exercise_name": (exercises.get(l["exercise_id"]) or {}).get("name", "Exercise"),
-                "reps_completed": l.get("reps_completed"),
-                "target_reps_total": (l.get("target_sets") or 0) * (l.get("target_reps") or 0) or None,
-                "avg_rom_degrees": l.get("avg_rom_degrees"),
-                "duration_seconds": l.get("duration_seconds"),
-                "completed": l.get("completed", True),
-                "manual": is_manual(exercises.get(l["exercise_id"])),
+                "id": lg["id"],
+                "local_date": str(lg.get("local_date") or "")[:10],
+                "completed_at": lg.get("completed_at"),
+                "exercise_name": (exercises.get(lg["exercise_id"]) or {}).get("name", "Exercise"),
+                "reps_completed": lg.get("reps_completed"),
+                "target_reps_total": (lg.get("target_sets") or 0) * (lg.get("target_reps") or 0) or None,
+                "avg_rom_degrees": lg.get("avg_rom_degrees"),
+                "form_score": lg.get("form_score"),
+                "duration_seconds": lg.get("duration_seconds"),
+                "completed": lg.get("completed", True),
+                "manual": is_manual(exercises.get(lg["exercise_id"])),
             }
-            for l in recent[:RECENT_SESSIONS]
+            for lg in recent[:RECENT_SESSIONS]
         ],
     }
 
@@ -240,7 +243,7 @@ def _validate_items(raw) -> tuple[list[dict] | None, str | None]:
 @bp.get("/therapist/patients")
 @require_role("therapist")
 def roster():
-    day = _local_date(request.args.get("date"))
+    day = parse_date(request.args.get("date"))
     if day is None:
         return jsonify(error="date must be YYYY-MM-DD"), 400
     client, me = g.client, g.profile["id"]
@@ -261,7 +264,7 @@ def roster():
     out = []
     for u in users:
         p_plans = [p for p in plans if p["patient_id"] == u["id"]]
-        p_logs = [l for l in logs if l.get("patient_id") == u["id"]]
+        p_logs = [lg for lg in logs if lg.get("patient_id") == u["id"]]
         mine = [p for p in p_plans if p["therapist_id"] == me and _is_current(p, day)]
         areas = sorted(
             {(exercises.get(p["exercise_id"]) or {}).get("body_area") or "" for p in mine if not is_manual(exercises.get(p["exercise_id"]))}
@@ -288,7 +291,7 @@ def roster():
 @bp.get("/therapist/patients/<patient_id>/program")
 @require_role("therapist")
 def get_program(patient_id):
-    day = _local_date(request.args.get("date"))
+    day = parse_date(request.args.get("date"))
     if day is None:
         return jsonify(error="date must be YYYY-MM-DD"), 400
     if not _is_linked(g.client, g.profile["id"], patient_id):
@@ -303,9 +306,9 @@ def save_program(patient_id):
     if not _is_linked(client, me, patient_id):
         return jsonify(error=NOT_FOUND), 404
     body = request.get_json(silent=True) or {}
-    start = _local_date(body.get("start_date"))
-    if start is None:
-        return jsonify(error="start_date must be YYYY-MM-DD"), 400
+    start, err = parse_today(body.get("start_date"))
+    if err:
+        return jsonify(error=err), 400
     items, err = _validate_items(body.get("items"))
     if err:
         return jsonify(error=err), 400
@@ -318,77 +321,50 @@ def save_program(patient_id):
         ex = found.get(it["exercise_id"]) if it["exercise_id"] else None
         if it["manual"] is None:
             # library exercise: must exist, be active and not be someone's private manual activity
-            if not ex or ex.get("active") is False or is_manual(ex) or ex.get("created_by"):
+            if not is_library(ex):
                 return jsonify(error="One of those exercises isn't in the library."), 400
         elif it["exercise_id"] and (not is_manual(ex) or it["exercise_id"] not in current):
             # editing a manual activity: only one that's already in MY current program for this patient
             return jsonify(error="That activity isn't part of your program for this patient."), 400
 
+    ops = _program_ops(items, current, found, start, me)
+    try:
+        client.rpc("save_program", {"p_patient": patient_id, "p_therapist": me, "p_ops": ops}).execute()
+    except Exception as exc:
+        msg = getattr(exc, "message", None) or str(exc)
+        if "program_error:" in msg:
+            return jsonify(error=NOT_FOUND), 404
+        current_app.logger.exception("save_program failed")
+        return jsonify(error="Couldn't save the program. Nothing was changed. Please try again."), 500
+    return jsonify(_program_payload(client, me, patient_id, start))
+
+
+def _program_ops(items: list[dict], current: dict, found: dict, start: date, me: str) -> dict:
+    """Everything the save changes, as data for the save_program() database function."""
+    ops = {"start_date": start.isoformat(), "exercise_inserts": [], "exercise_updates": [],
+           "plan_updates": [], "plan_inserts": [], "plan_ends": []}
     for it in items:
         if it["manual"] is None:
             continue
-        fields = {
-            "name": it["manual"]["name"],
-            "description": it["manual"]["instructions"] or None,
-            "instructions": [it["manual"]["instructions"]] if it["manual"]["instructions"] else [],
-        }
+        note = it["manual"]["instructions"]
+        fields = {"name": it["manual"]["name"], "description": note or None, "instructions": [note] if note else []}
         if it["exercise_id"]:
             ex = found[it["exercise_id"]]
             if (ex.get("name"), ex.get("description")) != (fields["name"], fields["description"]):
-                client.table("exercises").update(fields).eq("id", it["exercise_id"]).execute()
+                ops["exercise_updates"].append({"id": it["exercise_id"], **fields})
         else:
-            row = client.table("exercises").insert({
-                **fields,
-                "slug": f"manual-{uuid.uuid4().hex[:12]}",
-                "body_area": "Custom",
-                "sensor_mode": MANUAL,
-                "diagram": "dial",
-                "default_sets": 1,
-                "default_reps": 1,
-                "est_minutes": 5,
-                "equipment": "none",
-                "tags": [],
-                "created_by": me,
-                "active": True,
-            }).execute().data[0]
-            it["exercise_id"] = row["id"]
+            new_id = str(uuid.uuid4())  # chosen here so the new plan can point at it in the same transaction
+            ops["exercise_inserts"].append({"id": new_id, "slug": f"manual-{uuid.uuid4().hex[:12]}", **fields})
+            it["exercise_id"] = new_id
 
     wanted = {i["exercise_id"] for i in items}
-
     for order, it in enumerate(items):
         fields = {"sets": it["sets"], "reps": it["reps"], "days_of_week": it["days_of_week"], "sort_order": order}
         existing = current.get(it["exercise_id"])
         if existing:
-            client.table("plans").update({**fields, "status": "active", "end_date": None}).eq("id", existing["id"]).execute()
+            ops["plan_updates"].append({"id": existing["id"], **fields})
         else:
-            client.table("plans").insert({
-                **fields,
-                "patient_id": patient_id,
-                "therapist_id": me,
-                "exercise_id": it["exercise_id"],
-                "start_date": start.isoformat(),
-                "status": "active",
-            }).execute()
-
-    for ex_id, p in current.items():
-        if ex_id not in wanted:
-            # Ended, not deleted: past sessions keep their plan and the streak/adherence history stays right.
-            client.table("plans").update({"end_date": (start - timedelta(days=1)).isoformat()}).eq("id", p["id"]).execute()
-
-    _notify_patient(client, patient_id)
-    return jsonify(_program_payload(client, me, patient_id, start))
-
-
-def _notify_patient(client, patient_id: str) -> None:
-    try:
-        rows = client.table("device_push_tokens").select("token").eq("user_id", patient_id).execute().data or []
-        tokens = [r["token"] for r in rows]
-        if tokens:
-            send_push(
-                current_app.config, tokens,
-                title="Your exercise program was updated",
-                body=f"{display_name(g.profile)} updated your exercises. Open Kinetic to see today's plan.",
-                data={"type": "program_updated"},
-            )
-    except Exception:  # a push failure must never fail the save
-        current_app.logger.exception("program push failed")
+            ops["plan_inserts"].append({"exercise_id": it["exercise_id"], **fields})
+    # Ended, not deleted: past sessions keep their plan and the streak/adherence history stays right.
+    ops["plan_ends"] = [p["id"] for ex_id, p in current.items() if ex_id not in wanted]
+    return ops

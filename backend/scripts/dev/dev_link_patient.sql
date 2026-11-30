@@ -1,4 +1,4 @@
--- DEV / DEMO: connect an existing patient account to a doctor account and give the patient exercises.
+-- DEV / DEMO ONLY (kept in backend/scripts/dev/ so nobody mistakes it for a migration): connect an existing patient account to a doctor account and give the patient exercises.
 -- Run in the Supabase SQL Editor (Dashboard → SQL Editor → New query → paste → Run). Safe to re-run.
 --
 -- Before running:

@@ -16,19 +16,30 @@ class Config:
     EMAIL_FROM = os.environ.get("EMAIL_FROM", "Kinetic <onboarding@resend.dev>")
 
     # Public URL of the admin-web portal. Invite emails link to {PORTAL_URL}/invite/<code>, a page that
-    # opens the app (kinetic://invite/<code>) or shows the code to type in.
+    # opens the app (kinetic://invite/<code>) or shows the code to type in. Clinician confirmation
+    # emails send people back to {PORTAL_URL}/sign-in.
     PORTAL_URL = os.environ.get("PORTAL_URL", "http://localhost:5173").rstrip("/")
-
-    # Expo push service (existing app users get a push for a new doctor invite).
-    EXPO_PUSH_URL = os.environ.get("EXPO_PUSH_URL", "https://exp.host/--/api/v2/push/send")
 
     INVITE_TTL_DAYS = int(os.environ.get("INVITE_TTL_DAYS", "14"))
 
-    # Comma-separated list of origins allowed to call /admin/* from a browser (admin-web's
-    # dev server and deployed URL). "*" works for local development but not for a browser
-    # request that sends credentials, which this app doesn't use, so "*" is fine here too.
+    # Comma-separated list of origins allowed to call /admin/* and /therapist/* from a browser
+    # (admin-web's dev server and deployed URL).
     CORS_ORIGINS = [
         o.strip()
         for o in os.environ.get("CORS_ORIGINS", "http://localhost:5173").split(",")
         if o.strip()
     ]
+
+    # The newest migration in backend/supabase/migrations/. /health warns when the database is behind.
+    EXPECTED_SCHEMA_VERSION = 9
+
+    # Seconds a verified access token is remembered, so each request doesn't re-ask Supabase Auth.
+    # A signed-out token keeps working for at most this long. 0 turns the cache off.
+    AUTH_CACHE_SECONDS = int(os.environ.get("AUTH_CACHE_SECONDS", "60"))
+
+    # Reject request bodies over 256 KB (a session summary is a few KB).
+    MAX_CONTENT_LENGTH = 256 * 1024
+
+    RATELIMIT_ENABLED = os.environ.get("RATELIMIT_ENABLED", "true").lower() != "false"
+    RATELIMIT_STORAGE_URI = os.environ.get("RATELIMIT_STORAGE_URI", "memory://")
+    RATELIMIT_HEADERS_ENABLED = True

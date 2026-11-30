@@ -3,44 +3,67 @@
 ```bash
 cd backend
 python3 -m venv .venv && source .venv/bin/activate
-pip install -r requirements.txt
+pip install -r requirements-dev.txt   # requirements.txt alone is what Render installs
 cp .env.example .env        # then fill in SUPABASE_URL and SUPABASE_SECRET_KEY
 set -a; source .env; set +a   # load the variables into this terminal
 flask --app wsgi run        # http://127.0.0.1:5000/health
-pytest
+pytest && ruff check .
 ```
 
-- `GET /health` – 200 whenever the server is up; body reports the Supabase status.
-- `GET /health/db` – 200 only if Supabase is reachable, otherwise 503.
-- `POST /admin/therapists` – creates a therapist account (first_name, last_name, email, password, optional
-  `office_name`). Open sign-up, no code or header needed; this is what the portal's "Create account" form calls.
-  The role is set server-side. Example:
+- `GET /health` – 200 whenever the server is up; body reports the Supabase status, the database's migration
+  number (`schema_version`) and a `warning` if a migration is missing.
+- `GET /health/db` – 200 only if Supabase is reachable and fully migrated, otherwise 503.
+- `POST /admin/therapists` – clinician sign-up (what the portal's "Create account" form calls):
+  `first_name, last_name, email, password` (8+ chars) and optionally `office_code` (join an existing office) **or**
+  `office_name` (create a new one; the response includes its `join_code`). The account starts **unconfirmed**:
+  Supabase emails a confirmation link, and until it's clicked the API answers `403 email_not_confirmed`. Typing an
+  existing office's name never joins it (409). Limited to 5 sign-ups per hour per IP. Example:
   ```bash
   curl -X POST http://127.0.0.1:5000/admin/therapists -H "Content-Type: application/json" \
     -d '{"email":"pt@example.com","password":"a-strong-password","first_name":"Grace","last_name":"Hopper","office_name":"Rehab Partners"}'
   ```
-- Database schema lives in `supabase/migrations/`; `supabase/tests_rls.sql` checks the RLS policies.
+- Database schema lives in `supabase/migrations/`; `supabase/tests_rls.sql` checks the RLS policies. CI runs both
+  against a real Postgres with `supabase/ci/auth_stub.sql` standing in for Supabase's `auth` schema.
+
+### Hardening (migration `0009_hardening.sql`, code review Nov 30)
+
+- **Clients only read.** The app and portal can't insert/update `plans` or `exercise_logs` directly any more; every
+  write goes through this API, which validates it. CHECK constraints repeat the same limits in the database.
+- **Dates must be today.** A session's / check-off's `local_date` and a program's `start_date` must be the server's
+  UTC date ±1 day (covers every time zone), so nobody can backfill days and change streaks or adherence.
+- **No double saves.** `POST /patient/sessions` takes a `client_session_id` (UUID made on the phone); a retry returns
+  the first save (`200, duplicate: true`). A manual activity can be checked off once per plan per day.
+- **All-or-nothing program saves.** `PUT /therapist/patients/<id>/program` works out every change, then applies it in
+  one transaction through the `save_program()` SQL function.
+- **Offices have join codes.** `GET /therapist/colleagues` returns `office: {id, name, join_code}` for members.
+- **Rate limits** (Flask-Limiter, in memory: fine for one worker): sign-up 5/hour per IP; creating or re-sending
+  invites 30/hour per clinician; typing invite codes 10/minute per patient.
+- **Fewer round-trips.** A verified sign-in token is remembered for `AUTH_CACHE_SECONDS` (default 60); the profile is
+  still read every request, so deactivating an account works immediately.
+- Push notification code and the unused `device_push_tokens`, `health_profiles`, `users.assigned_therapist_id` and
+  `is_therapist()` are gone. `schema_migrations` records which migrations ran.
 
 ### Invitations + linking (weekly sprint, migration `0005_invitations_linking.sql`)
 
 All of these need `Authorization: Bearer <Supabase access token>`; the account's email must be confirmed.
 
 Therapist (admin-web):
-- `POST /therapist/invitations` `{email, patient_name?}` – creates an invite (8-char code, 14-day expiry), emails it
-  (Resend), and for emails that already have an app account also sends an Expo push + shows an in-app invitation.
+- `POST /therapist/invitations` `{email, patient_name?}` – creates an invite (8-char code, `INVITE_TTL_DAYS` expiry),
+  emails it (Resend), and for emails that already have an app account also shows an in-app invitation. The response
+  is the same whether or not the email has an account, so it can't be used to look people up.
 - `GET /therapist/invitations` – every invite with `display_status`: `pending | expired | declined | revoked | accepted`.
 - `POST /therapist/invitations/<id>/resend` · `POST /therapist/invitations/<id>/revoke`
-- `GET /therapist/colleagues` – other active therapists in the same office.
+- `GET /therapist/colleagues` – my office (name + join code) and the other active therapists in it.
 - `POST /therapist/patients/<id>/transfer` `{to_therapist_id}` – atomic hand-off within the office (`transfer_patient()` SQL fn).
 
 Patient (iPhone app):
 - `GET /patient/invitations` – pending in-app invitations addressed to the signed-in, confirmed email.
 - `POST /patient/invitations/accept` `{code}` · `POST /patient/invitations/<id>/accept` · `POST /patient/invitations/<id>/decline`
-- `POST /patient/push-token` `{token, platform}`
 
-Env vars: `RESEND_API_KEY`, `EMAIL_FROM`, `PORTAL_URL` (link target in emails), optional `INVITE_TTL_DAYS`, `EXPO_PUSH_URL`.
-Therapists who enter the same office name at sign-up (case-insensitive) can transfer patients between each other.
-Supabase dashboard: Authentication → Providers → Email → **Confirm email must be ON** (that is what forces patients to verify).
+Env vars: `RESEND_API_KEY`, `EMAIL_FROM`, `PORTAL_URL` (link target in emails), optional `INVITE_TTL_DAYS`.
+Therapists in the same office (joined with its code at sign-up) can transfer patients between each other.
+Supabase dashboard: Authentication → Sign In / Providers → Email → **Confirm email must be ON** (patients and
+clinicians both have to verify; clinician sign-up refuses to run while it's off).
 
 
 ### Library, schedule & sessions (catch-up sprint, migrations `0006` + `0007`)
@@ -53,7 +76,7 @@ Run in the Supabase SQL editor, in order:
 2. `supabase/migrations/0007_seed_exercise_library.sql` — the 20-exercise library. **Generated** from
    `shared/exercise-library.json` by `python backend/scripts/gen_exercise_seed.py`; edit the JSON, re-run
    the script, re-run the SQL (it upserts on slug).
-3. (dev only) `supabase/dev_seed_test_program.sql` — put your test patient + therapist emails in, run it,
+3. (dev only) `scripts/dev/dev_seed_test_program.sql` — put your test patient + therapist emails in, run it,
    and that patient gets a 4-exercise program so the dashboard has real data.
 
 | Endpoint | Who | What |
@@ -62,9 +85,8 @@ Run in the Supabase SQL editor, in order:
 | `GET /exercises/body-areas` | patient, therapist | Body areas + counts |
 | `GET /patient/schedule?date=YYYY-MM-DD` | patient | Exercises due that day (task 2.2) |
 | `GET /patient/today?date=YYYY-MM-DD` | patient | Dashboard payload: status, today's exercises with done flags, week strip, streak, adherence %, ROM change, up next (task 2.1) |
-| `POST /patient/sessions` | patient | Save a finished or ended-early session to `exercise_logs` |
-| `POST /patient/manual/<plan_id>` | patient | `{local_date, done}` — tick / untick a manual activity for that day |
-| `POST /patient/push-test` | patient | Task 1.7: send a test push to my registered phones |
+| `POST /patient/sessions` | patient | Save a finished or ended-early session to `exercise_logs` (send `client_session_id`) |
+| `POST /patient/manual/<plan_id>` | patient | `{local_date, done}` — tick / untick a manual activity for today |
 
 ### Manual activities (migration `0008`)
 
@@ -93,7 +115,7 @@ the therapist's caseload (active `care_links`), otherwise 404.
 
 Saving rules: non-empty; each exercise once; sets 1–10, reps 1–50; ≥1 day each (0 = Sunday). Kept exercises are
 updated in place (history stays attached), removed ones get `end_date = start_date − 1` (kept, no longer due), new
-ones start on `start_date`. Other therapists' plans are never changed. The patient gets a best-effort push.
+ones start on `start_date` (today). Other therapists' plans are never changed. The whole save is one transaction.
 
 ### Demo accounts (`scripts/demo_setup.py`)
 

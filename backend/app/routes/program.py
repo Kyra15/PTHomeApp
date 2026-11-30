@@ -9,46 +9,35 @@ Patient (iPhone app):
   GET  /patient/today?date=YYYY-MM-DD the day's due exercises + dashboard numbers (F03/F04). `date` is
                                       the PHONE's local date; the server falls back to its own UTC date.
   GET  /patient/schedule?date=…       just the exercises due that day (task 2.2's contract)
-  POST /patient/sessions              save a finished (or ended-early) session to exercise_logs
+  POST /patient/sessions              save a finished (or ended-early) session to exercise_logs.
+                                      Send "client_session_id" (a UUID made on the phone) so a retry
+                                      after a dropped connection never saves the session twice.
   POST /patient/manual/<plan_id>      check off (or un-check) a manual activity for a day
       {"local_date": "YYYY-MM-DD", "done": true|false}
-  POST /patient/push-test             task 1.7: send a test push to my registered devices
-"""
-from datetime import date, datetime, timedelta, timezone
 
-from flask import Blueprint, current_app, g, jsonify, request
+A session's or check-off's local_date must be the phone's real today (server UTC date ±1 day): a
+patient can't backfill missed days, which would rewrite the streak and what their clinician sees.
+"""
+import json
+import uuid
+from datetime import date, timedelta
+
+from flask import Blueprint, g, jsonify, request
 
 from .. import schedule as sch
 from ..auth import display_name, require_role
-from ..notify import send_push
+from ..common import EXERCISE_COLUMNS, exercise_public, is_library, is_manual, parse_date, parse_today
 
 bp = Blueprint("program", __name__)
 
-EXERCISE_COLUMNS = (
-    "id, slug, name, body_area, description, instructions, positioning_tip, sensor_mode, diagram, "
-    "default_sets, default_reps, target_angle_deg, return_angle_deg, target_rotation_deg, est_minutes, "
-    "difficulty, equipment, tags, accent_color, active, created_by"
-)
-MANUAL = "manual"  # sensor_mode of a clinician-written activity the patient just checks off
 MAX_SESSION_SECONDS = 4 * 60 * 60
+MAX_SUMMARY_BYTES = 16_000
 
 
 # ---------- helpers ----------
-def _local_date(raw) -> date | None:
-    if raw is None or raw == "":
-        return datetime.now(timezone.utc).date()
-    try:
-        return date.fromisoformat(str(raw))
-    except ValueError:
-        return None
-
-
-def _exercise_public(ex: dict) -> dict:
-    return {k: ex.get(k) for k in [c.strip() for c in EXERCISE_COLUMNS.split(",")] if k not in ("active", "created_by")}
-
-
-def is_manual(ex: dict | None) -> bool:
-    return bool(ex) and ex.get("sensor_mode") == MANUAL
+def _is_unique_violation(exc: Exception) -> bool:
+    text = f"{getattr(exc, 'code', '')} {getattr(exc, 'message', '')} {exc}"
+    return "23505" in text or "duplicate key" in text
 
 
 def _search_library(client, body_area: str | None, q: str | None) -> list[dict]:
@@ -102,7 +91,7 @@ def _item(plan: dict, exercises: dict, therapists: dict, done: set, attempted: s
         "therapist_name": therapists.get(plan["therapist_id"], "Your care team"),
         "done": plan["id"] in done,
         "attempted": plan["id"] in attempted,
-        "exercise": _exercise_public(ex),
+        "exercise": exercise_public(ex),
     }
 
 
@@ -112,7 +101,7 @@ def _item(plan: dict, exercises: dict, therapists: dict, done: set, attempted: s
 @require_role(("patient", "therapist"))
 def list_exercises():
     rows = _search_library(g.client, request.args.get("body_area"), request.args.get("q"))
-    return jsonify(exercises=[_exercise_public(r) for r in rows], count=len(rows))
+    return jsonify(exercises=[exercise_public(r) for r in rows], count=len(rows))
 
 
 @bp.get("/exercises/body-areas")
@@ -129,11 +118,11 @@ def list_body_areas():
 @bp.get("/patient/schedule")
 @require_role("patient")
 def patient_schedule():
-    day = _local_date(request.args.get("date"))
+    day = parse_date(request.args.get("date"))
     if day is None:
         return jsonify(error="date must be YYYY-MM-DD"), 400
     plans, logs, exercises, therapists = _load_program(g.client, g.profile["id"], day)
-    day_logs = [l for l in logs if str(l.get("local_date"))[:10] == day.isoformat()]
+    day_logs = [lg for lg in logs if str(lg.get("local_date"))[:10] == day.isoformat()]
     done, attempted = sch.done_plan_ids(day_logs), sch.attempted_plan_ids(day_logs)
     items = [_item(p, exercises, therapists, done, attempted) for p in sch.due_plans(plans, day)]
     return jsonify(date=day.isoformat(), exercises=items)
@@ -142,13 +131,13 @@ def patient_schedule():
 @bp.get("/patient/today")
 @require_role("patient")
 def patient_today():
-    day = _local_date(request.args.get("date"))
+    day = parse_date(request.args.get("date"))
     if day is None:
         return jsonify(error="date must be YYYY-MM-DD"), 400
     since = day - timedelta(days=sch.STREAK_LOOKBACK_DAYS)
     plans, logs, exercises, therapists = _load_program(g.client, g.profile["id"], since)
 
-    day_logs = [l for l in logs if str(l.get("local_date"))[:10] == day.isoformat()]
+    day_logs = [lg for lg in logs if str(lg.get("local_date"))[:10] == day.isoformat()]
     done, attempted = sch.done_plan_ids(day_logs), sch.attempted_plan_ids(day_logs)
     due = sch.due_plans(plans, day)
     items = [_item(p, exercises, therapists, done, attempted) for p in due]
@@ -206,24 +195,38 @@ def _num(body, key, lo=0, hi=1000):
 def save_session():
     body = request.get_json(silent=True) or {}
     uid = g.profile["id"]
-    day = _local_date(body.get("local_date"))
-    if day is None:
-        return jsonify(error="local_date must be YYYY-MM-DD"), 400
+    day, err = parse_today(body.get("local_date"))
+    if err:
+        return jsonify(error=err), 400
 
-    plan_id, exercise_id = body.get("plan_id"), body.get("exercise_id")
+    client_session_id = body.get("client_session_id")
+    if client_session_id is not None:
+        try:
+            client_session_id = str(uuid.UUID(str(client_session_id)))
+        except ValueError:
+            return jsonify(error="client_session_id must be a UUID"), 400
+        already = _session_by_client_id(uid, client_session_id)
+        if already:  # a retry of an upload that already worked
+            return jsonify(session=already, duplicate=True), 200
+
+    plan_id, exercise_id = body.get("plan_id"), None
     if plan_id:
         rows = g.client.table("plans").select("id, patient_id, exercise_id").eq("id", plan_id).limit(1).execute().data
         if not rows or rows[0]["patient_id"] != uid:
             return jsonify(error="That exercise isn't part of your program."), 404
         exercise_id = rows[0]["exercise_id"]
     elif body.get("exercise_slug"):
-        rows = g.client.table("exercises").select("id").eq("slug", body["exercise_slug"]).limit(1).execute().data
-        if not rows:
+        rows = (g.client.table("exercises").select("id, sensor_mode, active, created_by")
+                .eq("slug", body["exercise_slug"]).limit(1).execute().data)
+        if not rows or not is_library(rows[0]):  # free practice is for library exercises only
             return jsonify(error="Unknown exercise."), 404
         exercise_id = rows[0]["id"]
     if not exercise_id:
         return jsonify(error="plan_id or exercise_slug is required"), 400
 
+    summary = body.get("summary") if isinstance(body.get("summary"), dict) else {}
+    if len(json.dumps(summary)) > MAX_SUMMARY_BYTES:
+        return jsonify(error="summary is too large"), 400
     try:
         row = {
             "patient_id": uid,
@@ -238,13 +241,33 @@ def save_session():
             "avg_rom_degrees": _num(body, "avg_rom_degrees", hi=360),
             "form_score": _num(body, "form_score", hi=100),
             "completed": bool(body.get("completed", True)),
-            "summary": body.get("summary") if isinstance(body.get("summary"), dict) else {},
+            "summary": summary,
+            "client_session_id": client_session_id,
         }
     except ValueError as bad:
         return jsonify(error=f"{bad} is out of range"), 400
 
-    saved = g.client.table("exercise_logs").insert(row).execute().data[0]
+    try:
+        saved = g.client.table("exercise_logs").insert(row).execute().data[0]
+    except Exception as exc:
+        # Two copies of the same upload raced each other; the other one won, which is fine.
+        if client_session_id and _is_unique_violation(exc):
+            already = _session_by_client_id(uid, client_session_id)
+            if already:
+                return jsonify(session=already, duplicate=True), 200
+        raise
     return jsonify(session={"id": saved["id"], "local_date": row["local_date"], "completed": row["completed"]}), 201
+
+
+def _session_by_client_id(uid: str, client_session_id: str) -> dict | None:
+    rows = (
+        g.client.table("exercise_logs").select("id, local_date, completed")
+        .eq("patient_id", uid).eq("client_session_id", client_session_id).limit(1).execute().data
+    )
+    if not rows:
+        return None
+    r = rows[0]
+    return {"id": r["id"], "local_date": str(r["local_date"])[:10], "completed": r.get("completed", True)}
 
 
 @bp.post("/patient/manual/<plan_id>")
@@ -253,9 +276,9 @@ def check_manual(plan_id):
     """Tick (done=true) or untick (done=false) a manual activity for the phone's local day."""
     body = request.get_json(silent=True) or {}
     uid = g.profile["id"]
-    day = _local_date(body.get("local_date"))
-    if day is None:
-        return jsonify(error="local_date must be YYYY-MM-DD"), 400
+    day, err = parse_today(body.get("local_date"))
+    if err:
+        return jsonify(error=err), 400
     done = body.get("done", True)
     if not isinstance(done, bool):
         return jsonify(error="done must be true or false"), 400
@@ -275,31 +298,19 @@ def check_manual(plan_id):
         or []
     )
     if done and not existing:
-        g.client.table("exercise_logs").insert({
-            "patient_id": uid,
-            "plan_id": plan_id,
-            "exercise_id": plan["exercise_id"],
-            "local_date": day.isoformat(),
-            "completed": True,
-            "summary": {"manual": True},
-        }).execute()
+        try:
+            g.client.table("exercise_logs").insert({
+                "patient_id": uid,
+                "plan_id": plan_id,
+                "exercise_id": plan["exercise_id"],
+                "local_date": day.isoformat(),
+                "completed": True,
+                "summary": {"manual": True},
+            }).execute()
+        except Exception as exc:
+            # A second tap got there first (one check-off per plan per day is a unique index). Done is done.
+            if not _is_unique_violation(exc):
+                raise
     elif not done and existing:
         g.client.table("exercise_logs").delete().in_("id", [r["id"] for r in existing]).execute()
     return jsonify(plan_id=plan_id, local_date=day.isoformat(), done=done)
-
-
-# ---------- task 1.7: test push ----------
-@bp.post("/patient/push-test")
-@require_role("patient")
-def push_test():
-    rows = g.client.table("device_push_tokens").select("token").eq("user_id", g.profile["id"]).execute().data or []
-    tokens = [r["token"] for r in rows]
-    if not tokens:
-        return jsonify(sent=False, devices=0, error="This account has no registered device yet. Open the app on your iPhone and allow notifications."), 409
-    sent = send_push(
-        current_app.config, tokens,
-        title="Kinetic test notification",
-        body="Push notifications are working. You'll get exercise reminders here.",
-        data={"type": "test"},
-    )
-    return jsonify(sent=sent, devices=len(tokens)), (200 if sent else 502)

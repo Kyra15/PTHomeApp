@@ -1,0 +1,14 @@
+[tool.ruff]
+line-length = 145
+target-version = "py312"
+
+[tool.ruff.lint]
+select = ["E", "F", "W", "B"]
+
+[tool.ruff.lint.per-file-ignores]
+# compact one-line fakes are easier to read than the expanded form
+"tests/fakes.py" = ["E701", "E702"]
+"tests/*.py" = ["E731"]
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]

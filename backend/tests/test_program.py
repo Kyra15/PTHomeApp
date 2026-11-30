@@ -7,6 +7,7 @@ from app import create_app
 from app.config import Config
 from tests.fakes import FakeSupabase
 
+FROZEN_TODAY = "2026-10-28"  # sessions must be logged for the phone's real today (±1 day)
 LIBRARY = json.loads((Path(__file__).resolve().parents[2] / "shared" / "exercise-library.json").read_text())
 
 
@@ -19,8 +20,6 @@ class Cfg(Config):
 def env(monkeypatch):
     db = FakeSupabase()
     monkeypatch.setattr("app.auth.supabase_ext.client", lambda _app: db)
-    pushes = []
-    monkeypatch.setattr("app.routes.program.send_push", lambda cfg, tokens, **kw: pushes.append((tokens, kw)) or True)
     for i, ex in enumerate(LIBRARY["exercises"]):
         db.tables.setdefault("exercises", []).append({"id": f"ex{i}", "active": True, **ex})
     t1 = db.add_user("t1", "therapist", "dr@clinic.com", first="Grace", last="Hopper")
@@ -33,7 +32,7 @@ def env(monkeypatch):
          "days_of_week": [3], "start_date": "2026-10-01", "end_date": None, "status": "active", "sort_order": 1},
     ]
     db.tables["exercise_logs"] = []
-    return type("Env", (), dict(db=db, client=create_app(Cfg).test_client(), t1=t1, p1=p1, p2=p2, pushes=pushes))
+    return type("Env", (), dict(db=db, client=create_app(Cfg).test_client(), t1=t1, p1=p1, p2=p2))
 
 
 def test_library_has_twenty_unique_trackable_exercises():
@@ -123,9 +122,44 @@ def test_session_validation(env):
     assert env.db.tables["exercise_logs"][-1]["plan_id"] is None
 
 
-def test_push_test(env):
-    assert env.client.post("/patient/push-test", headers=env.p1).status_code == 409
-    env.db.tables["device_push_tokens"] = [{"user_id": "p1", "token": "ExponentPushToken[abc]"}]
-    r = env.client.post("/patient/push-test", headers=env.p1)
-    assert r.status_code == 200 and r.get_json() == {"sent": True, "devices": 1}
-    assert env.pushes[0][0] == ["ExponentPushToken[abc]"]
+def test_session_dates_must_be_today(env):
+    """H3: no backfilling or pre-filling days (that would rewrite the streak the clinician sees)."""
+    h = env.p1
+    for bad in ("2026-10-01", "2026-10-26", "2026-10-30", "2027-01-01"):
+        r = env.client.post("/patient/sessions", headers=h, json={"plan_id": "pl1", "local_date": bad})
+        assert r.status_code == 400 and "isn't today" in r.get_json()["error"]
+    for ok in ("2026-10-27", "2026-10-28", "2026-10-29"):  # any time zone's today
+        assert env.client.post("/patient/sessions", headers=h, json={"plan_id": "pl1", "local_date": ok}).status_code == 201
+    assert env.client.post("/patient/sessions", headers=h, json={"plan_id": "pl1", "local_date": "28/10/2026"}).status_code == 400
+
+
+def test_session_upload_is_idempotent(env):
+    """M2: a retry with the same client_session_id never saves a second row."""
+    h = env.p1
+    body = {"plan_id": "pl1", "local_date": "2026-10-28", "reps_completed": 30, "client_session_id": "8a1c6f3e-2b7d-4c55-9d1e-0f2a3b4c5d6e"}
+    first = env.client.post("/patient/sessions", headers=h, json=body)
+    again = env.client.post("/patient/sessions", headers=h, json=body)
+    assert first.status_code == 201 and again.status_code == 200
+    assert again.get_json()["duplicate"] is True and again.get_json()["session"]["id"] == first.get_json()["session"]["id"]
+    assert len(env.db.tables["exercise_logs"]) == 1
+    bad = env.client.post("/patient/sessions", headers=h, json={**body, "client_session_id": "not-a-uuid"})
+    assert bad.status_code == 400
+
+
+def test_session_cannot_target_private_or_arbitrary_exercises(env):
+    """Free practice works for library slugs only; a raw exercise_id is ignored."""
+    env.db.tables["exercises"].append({"id": "mx", "slug": "manual-secret", "name": "Private", "sensor_mode": "manual",
+                                       "created_by": "t1", "active": True})
+    h = env.p1
+    assert env.client.post("/patient/sessions", headers=h,
+                           json={"exercise_slug": "manual-secret", "local_date": "2026-10-28"}).status_code == 404
+    assert env.client.post("/patient/sessions", headers=h,
+                           json={"exercise_id": "mx", "local_date": "2026-10-28"}).status_code == 400
+    big = {"plan_id": "pl1", "local_date": "2026-10-28", "summary": {"x": "y" * 20_000}}
+    assert env.client.post("/patient/sessions", headers=h, json=big).status_code == 400
+
+
+def test_push_endpoints_are_gone(env):
+    """L1: push was removed from the app, so its endpoints are too."""
+    assert env.client.post("/patient/push-test", headers=env.p1).status_code == 404
+    assert env.client.post("/patient/push-token", headers=env.p1, json={"token": "ExponentPushToken[x]"}).status_code == 404

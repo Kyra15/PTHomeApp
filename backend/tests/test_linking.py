@@ -18,9 +18,8 @@ class Cfg(Config):
 def env(monkeypatch):
     db = FakeSupabase()
     monkeypatch.setattr("app.auth.supabase_ext.client", lambda _app: db)
-    sent = {"email": [], "push": []}
+    sent = {"email": []}
     monkeypatch.setattr("app.routes.linking.send_invite_email", lambda cfg, **kw: sent["email"].append(kw) or (True, None))
-    monkeypatch.setattr("app.routes.linking.send_push", lambda cfg, tokens, **kw: sent["push"].append((tokens, kw)) or True)
     client = create_app(Cfg).test_client()
     t1 = db.add_user("t1", "therapist", "dr.one@clinic.com", office="o1", first="Grace", last="Hopper")
     t2 = db.add_user("t2", "therapist", "dr.two@clinic.com", office="o1", first="Alan", last="Turing")
@@ -47,30 +46,32 @@ def test_requires_token_and_role(env):
 
 
 # ---------- creating invitations ----------
-def test_invite_new_patient_sends_email_not_push(env):
+def test_invite_new_patient_sends_email(env):
     resp = invite(env, "New.Patient@Example.com", patient_name="Pat")
     body = resp.get_json()
     assert resp.status_code == 201
     assert body["invitation"]["email"] == "new.patient@example.com"      # normalised
     assert body["invitation"]["display_status"] == "pending"
-    assert body["existing_patient"] is False and body["email_sent"] is True and body["push_sent"] is False
+    assert body["email_sent"] is True and "push_sent" not in body
     assert len(body["invitation"]["code"]) == 8
     assert env.sent["email"][0]["link"] == f"https://portal.test/invite/{body['invitation']['code']}"
-    assert env.sent["push"] == []
 
 
-def test_invite_existing_patient_also_pushes_and_marks_in_app(env):
+def test_invite_existing_patient_shows_in_app_but_response_reveals_nothing(env):
+    """L7: the response is identical whether or not the email already has an account."""
     env.db.add_user("p1", "patient", "pat@example.com")
-    env.db.tables["device_push_tokens"] = [{"user_id": "p1", "token": "ExponentPushToken[abc]"}]
-    body = invite(env).get_json()
-    assert body["existing_patient"] is True and body["push_sent"] is True and body["email_sent"] is True
-    assert env.sent["push"][0][0] == ["ExponentPushToken[abc]"]
-    assert env.db.tables["invitations"][0]["patient_id"] == "p1"
+    existing = invite(env).get_json()
+    fresh = invite(env, "nobody@example.com").get_json()
+    assert set(existing) == set(fresh) and set(existing["invitation"]) == set(fresh["invitation"])
+    assert "existing_patient" not in existing and "existing_patient" not in existing["invitation"]
+    assert env.db.tables["invitations"][0]["patient_id"] == "p1"   # still shows on their home screen
+    assert env.sent["email"][0]["existing_user"] is True             # and the email wording fits
 
 
 def test_invite_validations(env):
     assert invite(env, "not-an-email").status_code == 400
-    assert invite(env, "dr.two@clinic.com").status_code == 400                 # staff email
+    staff = invite(env, "dr.two@clinic.com")                                   # staff email: looks like any
+    assert staff.status_code == 201 and env.db.tables["invitations"][0]["patient_id"] is None  # invite, can't be used
     assert invite(env).status_code == 201
     dup = invite(env)
     assert dup.status_code == 409                                              # already pending
@@ -156,7 +157,7 @@ def test_multiple_doctors_can_link_to_one_patient(env):
     for hdr in (env.t1, env.t2):
         code = invite(env, headers=hdr).get_json()["invitation"]["code"]
         assert env.client.post("/patient/invitations/accept", json={"code": code}, headers=pat).status_code == 200
-    assert sorted(l["therapist_id"] for l in env.db.tables["care_links"]) == ["t1", "t2"]
+    assert sorted(lg["therapist_id"] for lg in env.db.tables["care_links"]) == ["t1", "t2"]
 
 
 def test_link_failure_rolls_claim_back(env):
@@ -167,28 +168,19 @@ def test_link_failure_rolls_claim_back(env):
     assert env.db.tables["invitations"][0]["status"] == "pending"
 
 
-# ---------- push token ----------
-def test_register_push_token(env):
-    pat = env.db.add_user("p1", "patient", "pat@example.com")
-    assert env.client.post("/patient/push-token", json={"token": "bogus"}, headers=pat).status_code == 400
-    for _ in range(2):
-        assert env.client.post("/patient/push-token", json={"token": "ExponentPushToken[xyz]", "platform": "ios"}, headers=pat).status_code == 200
-    assert len(env.db.tables["device_push_tokens"]) == 1
-
-
 # ---------- transfer ----------
 def test_colleagues_only_same_office(env):
-    names = [c["name"] for c in env.client.get("/therapist/colleagues", headers=env.t1).get_json()["colleagues"]]
-    assert names == ["Alan Turing"]
+    env.db.tables["offices"] = [{"id": "o1", "name": "Sunrise PT", "join_code": "ABCD2345"}]
+    body = env.client.get("/therapist/colleagues", headers=env.t1).get_json()
+    assert [c["name"] for c in body["colleagues"]] == ["Alan Turing"]
+    assert body["office"] == {"id": "o1", "name": "Sunrise PT", "join_code": "ABCD2345"}  # members see the code
 
 
-def test_transfer_calls_rpc_and_pushes_patient(env):
+def test_transfer_calls_rpc(env):
     env.db.add_user("p1", "patient", "pat@example.com")
-    env.db.tables["device_push_tokens"] = [{"user_id": "p1", "token": "ExponentPushToken[abc]"}]
     resp = env.client.post("/therapist/patients/p1/transfer", json={"to_therapist_id": "t2"}, headers=env.t1)
     assert resp.status_code == 200
     assert env.db.rpc_calls == [("transfer_patient", {"p_patient": "p1", "p_from": "t1", "p_to": "t2"})]
-    assert "Alan Turing" in env.sent["push"][0][1]["body"]
 
 
 def test_transfer_surfaces_business_rule_errors(env):
@@ -196,3 +188,48 @@ def test_transfer_surfaces_business_rule_errors(env):
     resp = env.client.post("/therapist/patients/p1/transfer", json={"to_therapist_id": "t3"}, headers=env.t1)
     assert resp.status_code == 400 and "same office" in resp.get_json()["error"]
     assert env.client.post("/therapist/patients/p1/transfer", json={}, headers=env.t1).status_code == 400
+
+
+# ---------- hardening ----------
+def test_unconfirmed_clinician_is_locked_out(env):
+    """H1: a staff account can't use the API until its email is confirmed."""
+    h = env.db.add_user("t9", "therapist", "new.dr@clinic.com", confirmed=False)
+    r = env.client.get("/therapist/invitations", headers=h)
+    assert r.status_code == 403 and r.get_json()["code"] == "email_not_confirmed"
+
+
+def test_invites_and_codes_are_rate_limited(monkeypatch):
+    """M8: sending invites (real email) and guessing codes are throttled per account."""
+    from tests.fakes import FakeSupabase
+
+    class Limited(Cfg):
+        RATELIMIT_ENABLED = True
+
+    db = FakeSupabase()
+    monkeypatch.setattr("app.auth.supabase_ext.client", lambda _app: db)
+    monkeypatch.setattr("app.routes.linking.send_invite_email", lambda cfg, **kw: (True, None))
+    client = create_app(Limited).test_client()
+    t1 = db.add_user("t1", "therapist", "dr@clinic.com")
+    codes = [client.post("/therapist/invitations", json={"email": f"p{i}@x.com"}, headers=t1).status_code for i in range(31)]
+    assert codes[:30] == [201] * 30 and codes[30] == 429
+    pat = db.add_user("p1", "patient", "pat@x.com")
+    guesses = [client.post("/patient/invitations/accept", json={"code": "AAAA2222"}, headers=pat).status_code for _ in range(11)]
+    assert guesses[:10] == [404] * 10 and guesses[10] == 429
+
+
+def test_auth_lookups_are_cached(monkeypatch):
+    """M12: repeated requests with the same token don't re-ask Supabase Auth every time."""
+    from tests.fakes import FakeSupabase
+
+    class Cached(Cfg):
+        AUTH_CACHE_SECONDS = 60
+
+    db = FakeSupabase()
+    monkeypatch.setattr("app.auth.supabase_ext.client", lambda _app: db)
+    client = create_app(Cached).test_client()
+    t1 = db.add_user("t1", "therapist", "dr@clinic.com")
+    for _ in range(3):
+        assert client.get("/therapist/invitations", headers=t1).status_code == 200
+    assert db.get_user_calls == 1
+    db.tables["users"][0]["active"] = False   # the profile is still read fresh: deactivation is instant
+    assert client.get("/therapist/invitations", headers=t1).status_code == 403

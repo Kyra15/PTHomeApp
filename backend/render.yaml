@@ -14,5 +14,11 @@ services:
         sync: false
       - key: SUPABASE_SECRET_KEY
         sync: false
-      - key: CORS_ORIGINS
+      - key: CORS_ORIGINS        # the portal's URL(s), comma-separated
+        sync: false
+      - key: PORTAL_URL          # links in invite + clinician confirmation emails
+        sync: false
+      - key: RESEND_API_KEY      # invite emails; without it the portal shows the code to share by hand
+        sync: false
+      - key: EMAIL_FROM          # e.g. "Kinetic <invites@yourdomain.com>" (a domain verified in Resend)
         sync: false

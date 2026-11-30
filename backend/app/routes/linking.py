@@ -5,7 +5,7 @@ Therapist (admin-web, Bearer token):
   GET  /therapist/invitations                  list invitations with pending / not accepted / activated status
   POST /therapist/invitations/<id>/resend      re-send (and extend) a pending/expired invite
   POST /therapist/invitations/<id>/revoke      cancel a pending invite
-  GET  /therapist/colleagues                   other active therapists in my office (transfer targets)
+  GET  /therapist/colleagues                   my office (name + join code) and its other active therapists
   POST /therapist/patients/<id>/transfer       hand a patient to a colleague in the same office
 
 Patient (iPhone app, Bearer token):
@@ -13,12 +13,13 @@ Patient (iPhone app, Bearer token):
   POST /patient/invitations/accept             accept by typing the code
   POST /patient/invitations/<id>/accept        accept from the in-app invitation card
   POST /patient/invitations/<id>/decline
-  POST /patient/push-token                     register this device for push notifications
 
 Rules that matter:
   * A patient can only accept after confirming their email, and only an invitation addressed to THAT
     email. A leaked code is useless to anyone else; mismatches get the same generic "invalid code".
   * A patient can be linked to many therapists at once (care_links); plans keep their own therapist_id.
+  * Responses never reveal whether an email address has a Kinetic account (or what kind).
+  * Creating / re-sending invites and typing codes are rate-limited (they send email / guess codes).
 """
 import re
 import secrets
@@ -27,7 +28,8 @@ from datetime import datetime, timedelta, timezone
 from flask import Blueprint, current_app, g, jsonify, request
 
 from ..auth import display_name, email_confirmed, require_role
-from ..notify import send_invite_email, send_push
+from ..extensions import limiter
+from ..notify import send_invite_email
 
 bp = Blueprint("linking", __name__)
 
@@ -71,7 +73,6 @@ def _public(inv: dict) -> dict:
         "code": inv["code"],
         "status": inv["status"],
         "display_status": _display_status(inv),
-        "existing_patient": bool(inv.get("patient_id")),
         "email_sent_at": inv.get("email_sent_at"),
         "created_at": inv.get("created_at"),
         "expires_at": inv.get("expires_at"),
@@ -95,35 +96,22 @@ def _new_code(client) -> str:
     raise RuntimeError("could not generate a unique invite code")
 
 
-def _push_to(user_id: str, *, title: str, body: str, data: dict) -> bool:
-    rows = g.client.table("device_push_tokens").select("token").eq("user_id", user_id).execute().data
-    return send_push(current_app.config, [r["token"] for r in rows], title=title, body=body, data=data)
-
-
 def _deliver(inv: dict, therapist: dict) -> dict:
-    """Email the invite (always) and push to the patient's phone (when they already have the app)."""
+    """Email the invite. A patient who already has the app also sees it on their home screen."""
     code = inv["code"]
     link = f"{current_app.config['PORTAL_URL']}/invite/{code}"
-    name = display_name(therapist)
-    existing = bool(inv.get("patient_id"))
     email_sent, email_error = send_invite_email(
-        current_app.config, to=inv["email"], therapist_name=name, code=code, link=link, existing_user=existing
+        current_app.config, to=inv["email"], therapist_name=display_name(therapist), code=code, link=link,
+        existing_user=bool(inv.get("patient_id")),
     )
     if email_sent:
         g.client.table("invitations").update({"email_sent_at": _iso(_now())}).eq("id", inv["id"]).execute()
-    push_sent = False
-    if existing:
-        push_sent = _push_to(
-            inv["patient_id"],
-            title="New care team invitation",
-            body=f"{name} invited you to connect on Kinetic.",
-            data={"type": "doctor_invite", "invitation_id": inv["id"]},
-        )
-    return {"email_sent": email_sent, "email_error": email_error, "push_sent": push_sent, "existing_patient": existing, "invite_link": link}
+    return {"email_sent": email_sent, "email_error": email_error, "invite_link": link}
 
 
 # ---------- therapist: invitations ----------
 @bp.post("/therapist/invitations")
+@limiter.limit("30 per hour; 100 per day")
 @require_role("therapist")
 def create_invitation():
     body = request.get_json(silent=True) or {}
@@ -135,9 +123,9 @@ def create_invitation():
     c, me = g.client, g.profile
     patient_id = None
     existing = c.table("users").select("id, role").eq("email", email).limit(1).execute().data
-    if existing:
-        if existing[0]["role"] != "patient":
-            return jsonify(error="That email belongs to a staff account, not a patient."), 400
+    # A staff address is invited like any other (the response looks the same, so it reveals nothing);
+    # only a patient account can ever accept, so the invite simply never gets used.
+    if existing and existing[0]["role"] == "patient":
         patient_id = existing[0]["id"]
         linked = (
             c.table("care_links").select("id").eq("therapist_id", me["id"]).eq("patient_id", patient_id)
@@ -189,6 +177,7 @@ def _own_invitation(inv_id: str):
 
 
 @bp.post("/therapist/invitations/<inv_id>/resend")
+@limiter.limit("30 per hour; 100 per day")
 @require_role("therapist")
 def resend_invitation(inv_id):
     inv = _own_invitation(inv_id)
@@ -224,12 +213,16 @@ def list_colleagues():
     office_id = g.profile.get("office_id")
     if not office_id:
         return jsonify(colleagues=[], office=None)
+    office = (g.client.table("offices").select("id, name, join_code").eq("id", office_id).limit(1).execute().data
+              or [{"id": office_id, "name": None, "join_code": None}])[0]
     rows = (
         g.client.table("users").select("id, first_name, last_name, full_name")
         .eq("office_id", office_id).eq("role", "therapist").eq("active", True).execute().data
     )
     colleagues = [{"id": r["id"], "name": display_name(r)} for r in rows if r["id"] != g.profile["id"]]
-    return jsonify(colleagues=colleagues, office=office_id)
+    # The join code is shared only with members, who pass it to new colleagues (see /admin/therapists).
+    return jsonify(colleagues=colleagues,
+                   office={"id": office["id"], "name": office.get("name"), "join_code": office.get("join_code")})
 
 
 @bp.post("/therapist/patients/<patient_id>/transfer")
@@ -248,14 +241,6 @@ def transfer_patient(patient_id):
             return jsonify(error=msg.split("transfer_error:", 1)[1].strip().rstrip("'\"}")), 400
         return jsonify(error="Couldn't transfer that patient. Please try again."), 500
 
-    target = g.client.table("users").select("first_name, last_name, full_name").eq("id", to_id).limit(1).execute().data
-    target_name = display_name(target[0]) if target else "a colleague"
-    _push_to(
-        patient_id,
-        title="Your care team changed",
-        body=f"{target_name} is now guiding your home exercise program.",
-        data={"type": "care_transfer"},
-    )
     return jsonify(ok=True, to_therapist_id=to_id)
 
 
@@ -306,14 +291,13 @@ def my_invitations():
     if not email_confirmed(g.auth_user):
         return jsonify(invitations=[], email_confirmed=False)
     invs = _my_invitations()
-    names = {}
-    for tid in {i["therapist_id"] for i in invs}:
-        t = g.client.table("users").select("first_name, last_name, full_name").eq("id", tid).limit(1).execute().data
-        names[tid] = display_name(t[0]) if t else "A therapist"
+    ids = sorted({i["therapist_id"] for i in invs})
+    rows = g.client.table("users").select("id, first_name, last_name, full_name").in_("id", ids).execute().data if ids else []
+    names = {t["id"]: display_name(t) for t in rows or []}
     return jsonify(
         email_confirmed=True,
         invitations=[
-            {"id": i["id"], "therapist_name": names[i["therapist_id"]], "created_at": i.get("created_at"),
+            {"id": i["id"], "therapist_name": names.get(i["therapist_id"], "A therapist"), "created_at": i.get("created_at"),
              "expires_at": i.get("expires_at")}
             for i in invs
         ],
@@ -321,6 +305,7 @@ def my_invitations():
 
 
 @bp.post("/patient/invitations/accept")
+@limiter.limit("10 per minute; 50 per day")
 @require_role("patient")
 def accept_by_code():
     blocked = _guard_confirmed()
@@ -366,18 +351,3 @@ def decline_invitation(inv_id):
         {"status": "declined", "responded_at": _iso(_now()), "patient_id": g.auth_user.id}
     ).eq("id", inv_id).eq("status", "pending").execute()
     return jsonify(declined=True)
-
-
-@bp.post("/patient/push-token")
-@require_role("patient")
-def register_push_token():
-    body = request.get_json(silent=True) or {}
-    token = (body.get("token") or "").strip()
-    if not re.match(r"^Expo(nent)?PushToken\[.+\]$", token):
-        return jsonify(error="invalid push token"), 400
-    g.client.table("device_push_tokens").upsert(
-        {"user_id": g.auth_user.id, "token": token, "platform": (body.get("platform") or "")[:20] or None,
-         "updated_at": _iso(_now())},
-        on_conflict="token",
-    ).execute()
-    return jsonify(ok=True)

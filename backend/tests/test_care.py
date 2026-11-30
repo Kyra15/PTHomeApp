@@ -11,6 +11,7 @@ from tests.fakes import FakeSupabase
 LIBRARY = json.loads((Path(__file__).resolve().parents[2] / "shared" / "exercise-library.json").read_text())
 SLUG_TO_ID = {ex["slug"]: f"ex{i}" for i, ex in enumerate(LIBRARY["exercises"])}
 TODAY = "2026-11-04"  # a Wednesday (js weekday 3)
+FROZEN_TODAY = TODAY
 
 
 class Cfg(Config):
@@ -22,8 +23,6 @@ class Cfg(Config):
 def env(monkeypatch):
     db = FakeSupabase()
     monkeypatch.setattr("app.auth.supabase_ext.client", lambda _app: db)
-    pushes = []
-    monkeypatch.setattr("app.routes.care.send_push", lambda cfg, tokens, **kw: pushes.append((tokens, kw)) or True)
     for i, ex in enumerate(LIBRARY["exercises"]):
         db.tables.setdefault("exercises", []).append({"id": f"ex{i}", "active": True, **ex})
     t1 = db.add_user("t1", "therapist", "dr@clinic.com", first="Grace", last="Hopper")
@@ -36,8 +35,7 @@ def env(monkeypatch):
     ]
     db.tables["plans"] = []
     db.tables["exercise_logs"] = []
-    db.tables["device_push_tokens"] = [{"id": "d1", "user_id": "p1", "token": "ExponentPushToken[abc]"}]
-    return type("Env", (), dict(db=db, client=create_app(Cfg).test_client(), t1=t1, t2=t2, p1=p1, p2=p2, pushes=pushes))
+    return type("Env", (), dict(db=db, client=create_app(Cfg).test_client(), t1=t1, t2=t2, p1=p1, p2=p2))
 
 
 def program(*slugs_sets_reps_days):
@@ -92,7 +90,7 @@ def test_assign_varied_program_shows_up_for_patient_today(env):
     ]
     assert {p["exercise"]["sensor_mode"] for p in body["program"]} == {"tilt", "rotation"}
     assert len(env.db.tables["plans"]) == 4 and all(p["start_date"] == TODAY for p in env.db.tables["plans"])
-    assert env.pushes and env.pushes[0][0] == ["ExponentPushToken[abc]"]
+    assert [c[0] for c in env.db.rpc_calls] == ["save_program"]  # one transaction for the whole save
 
     # The patient app sees all four on Wednesday, with the prescribed sets/reps and doctor's name.
     today = env.client.get(f"/patient/today?date={TODAY}", headers=env.p1).get_json()
@@ -209,7 +207,7 @@ def test_manual_activity_is_private_and_checked_off(env):
     url = f"/patient/manual/{item['plan_id']}"
     assert env.client.post(url, json={"local_date": TODAY, "done": True}, headers=env.p1).status_code == 200
     assert env.client.post(url, json={"local_date": TODAY, "done": True}, headers=env.p1).status_code == 200  # idempotent
-    logs = [l for l in env.db.tables["exercise_logs"] if l["plan_id"] == item["plan_id"]]
+    logs = [lg for lg in env.db.tables["exercise_logs"] if lg["plan_id"] == item["plan_id"]]
     assert len(logs) == 1 and logs[0]["completed"] and logs[0]["summary"] == {"manual": True}
     today = env.client.get(f"/patient/today?date={TODAY}", headers=env.p1).get_json()
     assert next(i for i in today["exercises"] if i["plan_id"] == item["plan_id"])["done"]
@@ -221,7 +219,7 @@ def test_manual_activity_is_private_and_checked_off(env):
 
     # untick
     assert env.client.post(url, json={"local_date": TODAY, "done": False}, headers=env.p1).get_json()["done"] is False
-    assert not [l for l in env.db.tables["exercise_logs"] if l["plan_id"] == item["plan_id"]]
+    assert not [lg for lg in env.db.tables["exercise_logs"] if lg["plan_id"] == item["plan_id"]]
 
     # a tracked exercise can't be ticked off; another patient can't tick this one
     tracked = next(i for i in today["exercises"] if i["exercise"]["sensor_mode"] != "manual")
@@ -255,3 +253,51 @@ def test_manual_activity_validation_and_ownership(env):
     assert put([manual("Hijack", [3], exercise_id=ex_id)], env.t2).status_code == 400
     assert put([{"exercise_id": ex_id, "sets": 1, "reps": 1, "days_of_week": [3]}], env.t2).status_code == 400
     assert next(e for e in env.db.tables["exercises"] if e["id"] == ex_id)["name"] == "Walk"
+
+
+def test_save_is_all_or_nothing(env):
+    """M1: if the database call fails, nothing about the program changes."""
+    env.client.put("/therapist/patients/p1/program", json=VARIED, headers=env.t1)
+    before = [dict(p) for p in env.db.tables["plans"]]
+    env.db.fail_rpc_after_ops = True
+    r = env.client.put("/therapist/patients/p1/program", json=program(("glute-bridge", 2, 10, [2])), headers=env.t1)
+    assert r.status_code == 500 and "Nothing was changed" in r.get_json()["error"]
+    assert env.db.tables["plans"] == before
+
+
+def test_program_start_date_must_be_today(env):
+    """H3: a program can't be back-dated (the patient would instantly show as Missed)."""
+    for bad in ("2026-10-01", "2026-11-02", "2026-11-06"):
+        r = env.client.put("/therapist/patients/p1/program", json={**VARIED, "start_date": bad}, headers=env.t1)
+        assert r.status_code == 400 and "isn't today" in r.get_json()["error"]
+    assert not env.db.rpc_calls
+
+
+def test_manual_double_tap_race_logs_once(env):
+    """M2: two check-offs racing each other still leave exactly one row."""
+    body = {"start_date": TODAY, "items": [manual("Walk", [3])]}
+    plan_id = env.client.put("/therapist/patients/p1/program", json=body, headers=env.t1).get_json()["program"][0]["plan_id"]
+    # the other tap's row landed between our "already done?" check and our insert
+    env.db.tables["exercise_logs"].append({"id": "racer", "patient_id": "p1", "plan_id": plan_id, "exercise_id": "x",
+                                          "local_date": TODAY, "completed": True, "summary": {"manual": True}})
+    real_table = env.db.table
+
+    def table_hiding_racer(name):
+        q = real_table(name)
+        if name == "exercise_logs":
+            orig = q.execute
+            def execute():
+                if q.op == "select":
+                    rows = env.db.tables["exercise_logs"]
+                    env.db.tables["exercise_logs"] = [r for r in rows if r["id"] != "racer"]
+                    try:
+                        return orig()
+                    finally:
+                        env.db.tables["exercise_logs"] = rows
+                return orig()
+            q.execute = execute
+        return q
+    env.db.table = table_hiding_racer
+    r = env.client.post(f"/patient/manual/{plan_id}", json={"local_date": TODAY, "done": True}, headers=env.p1)
+    assert r.status_code == 200
+    assert len([lg for lg in env.db.tables["exercise_logs"] if lg["plan_id"] == plan_id]) == 1

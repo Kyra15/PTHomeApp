@@ -1,5 +1,5 @@
-"""Outbound email (Resend) and push (Expo). Both are best-effort: a failure is logged and reported
-back as False so the invitation still exists and the therapist can share the code by hand."""
+"""Outbound email (Resend). Best-effort: a failure is logged and reported back as False so the
+invitation still exists and the therapist can share the code by hand."""
 import logging
 
 import httpx
@@ -18,6 +18,7 @@ def send_invite_email(
         log.warning("RESEND_API_KEY is not set; invite email to %s was NOT sent", to)
         return False, "not_configured"
     pretty = f"{code[:4]}-{code[4:]}"
+    days = app_config.get("INVITE_TTL_DAYS", 14)
     if existing_user:
         action = (
             "You already have the Kinetic app. Open it and you'll see this invitation on your home screen "
@@ -32,7 +33,7 @@ def send_invite_email(
     text = (
         f"{therapist_name} invited you to connect on Kinetic so they can guide your home exercise program.\n\n"
         f"{action}\n\nYour invite code: {pretty}\nOpen the invite: {link}\n\n"
-        "This invitation expires in 14 days. If you weren't expecting it, you can ignore this email."
+        f"This invitation expires in {days} days. If you weren't expecting it, you can ignore this email."
     )
     try:
         resp = httpx.post(
@@ -58,16 +59,3 @@ def send_invite_email(
     except Exception as exc:
         log.warning("invite email to %s failed: %s", to, type(exc).__name__)
         return False, f"Couldn't reach Resend ({type(exc).__name__})"
-
-
-def send_push(app_config, tokens: list[str], *, title: str, body: str, data: dict | None = None) -> bool:
-    if not tokens:
-        return False
-    messages = [{"to": t, "title": title, "body": body, "data": data or {}, "sound": "default"} for t in tokens]
-    try:
-        resp = httpx.post(app_config["EXPO_PUSH_URL"], json=messages, timeout=TIMEOUT)
-        resp.raise_for_status()
-        return True
-    except Exception as exc:
-        log.warning("push send failed: %s", type(exc).__name__)
-        return False
