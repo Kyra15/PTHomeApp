@@ -1,5 +1,5 @@
 /**
- * Design tokens for Home PT Coach.
+ * Design tokens for Kinetic.
  *
  * Everything here is deliberately oversized and high-contrast. The target
  * user is someone who may have low vision, limited fine motor control, or

@@ -1,29 +1,18 @@
 {
   "expo": {
-    "name": "Home PT Coach",
-    "slug": "home-pt-coach",
+    "name": "Kinetic",
+    "slug": "kinetic",
     "scheme": "kinetic",
     "version": "1.0.0",
     "orientation": "portrait",
     "icon": "./assets/icon.png",
     "userInterfaceStyle": "light",
     "ios": {
-      "supportsTablet": true,
+      "supportsTablet": false,
       "infoPlist": {
-        "NSMotionUsageDescription": "Home PT Coach uses the motion sensors to see how far you move your arm during each exercise, so it can tell you when you've done it correctly.",
-        "NSLocalNetworkUsageDescription": "Home PT Coach connects to your computer on this Wi-Fi network while you're developing and testing the app."
+        "NSMotionUsageDescription": "Kinetic uses the motion sensors to see how far you move during each exercise, so it can count your reps and tell you when you've done them correctly."
       },
-      "bundleIdentifier": "com.anonymous.homeptcoach"
-    },
-    "android": {
-      "adaptiveIcon": {
-        "backgroundColor": "#E6F4FE",
-        "foregroundImage": "./assets/android-icon-foreground.png",
-        "backgroundImage": "./assets/android-icon-background.png",
-        "monochromeImage": "./assets/android-icon-monochrome.png"
-      },
-      "predictiveBackGestureEnabled": false,
-      "package": "com.anonymous.homeptcoach"
+      "bundleIdentifier": "com.kyramovva.kinetic"
     },
     "web": {
       "favicon": "./assets/favicon.png"
@@ -31,6 +20,9 @@
     "plugins": [
       "./plugins/withXcodeNodeBinary",
       "./plugins/withSceneLifecycle"
+    ],
+    "platforms": [
+      "ios"
     ]
   }
 }

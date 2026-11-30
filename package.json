@@ -30,12 +30,13 @@
   },
   "scripts": {
     "start": "expo start",
-    "android": "expo run:android",
     "ios": "expo run:ios",
     "ios:device": "expo run:ios --device",
     "ios:clean": "expo prebuild --platform ios --clean && expo run:ios --device",
     "ios:release": "expo prebuild --platform ios --clean && expo run:ios --device --configuration Release",
-    "web": "expo start --web"
+    "web": "expo start --web",
+    "test": "node --experimental-strip-types --no-warnings --test \"src/**/__tests__/*.test.ts\"",
+    "typecheck": "tsc --noEmit"
   },
   "private": true
 }

@@ -1,4 +1,4 @@
-import React, { useCallback, useEffect, useState } from 'react';
+import React, { useCallback, useEffect, useRef, useState } from 'react';
 import { ActivityIndicator, Alert, AppState, Pressable, RefreshControl, ScrollView, StyleSheet, Text, View } from 'react-native';
 import { SafeAreaView } from 'react-native-safe-area-context';
 import { useFocusEffect } from '@react-navigation/native';
@@ -12,6 +12,8 @@ import { CheckConnectionLink } from '../components/CheckConnectionLink';
 import { supabase } from '../lib/supabase';
 import { checkManualActivity, getMyInvitations, getToday, isManual } from '../lib/api';
 import type { TodayItem, TodayResponse, WeekDay } from '../lib/api';
+import { flushQueue, pendingCount as queuedSessions } from '../lib/sessionQueue';
+import { useSlowHint } from '../hooks/useSlowHint';
 import { colors, radii, spacing, type } from '../theme/theme';
 
 type Props = NativeStackScreenProps<RootStackParamList, 'Dashboard'>;
@@ -56,8 +58,14 @@ export function DashboardScreen({ navigation }: Props) {
   const [loading, setLoading] = useState(true);
   const [refreshing, setRefreshing] = useState(false);
 
+  const slow = useSlowHint(loading && !today);
+  const lastLoad = useRef(0);
+
   const load = useCallback(async () => {
     if (!session) return;
+    lastLoad.current = Date.now();
+    // Sessions saved on the phone while offline go up first, so today's ticks and streak include them.
+    if (await queuedSessions()) await flushQueue();
     const [inv, links, t] = await Promise.all([
       getMyInvitations(),
       supabase
@@ -88,7 +96,10 @@ export function DashboardScreen({ navigation }: Props) {
     }, [load]),
   );
   useEffect(() => {
-    const sub = AppState.addEventListener('change', (s) => s === 'active' && load());
+    // Returning to the app also fires the focus effect above; skip the duplicate load (code review L10).
+    const sub = AppState.addEventListener('change', (s) => {
+      if (s === 'active' && Date.now() - lastLoad.current > 2000) load();
+    });
     return () => sub.remove();
   }, [load]);
 
@@ -167,7 +178,14 @@ export function DashboardScreen({ navigation }: Props) {
         )}
 
         {loading && !today ? (
-          <ActivityIndicator size="large" color={colors.primary} style={{ marginTop: spacing.xl }} />
+          <View style={{ marginTop: spacing.xl, alignItems: 'center' }}>
+            <ActivityIndicator size="large" color={colors.primary} />
+            {slow && (
+              <Text style={[styles.muted, { textAlign: 'center', marginTop: spacing.md }]}>
+                Waking up the server. This can take up to a minute the first time each day.
+              </Text>
+            )}
+          </View>
         ) : error && !today ? (
           <View style={styles.card}>
             <Text style={styles.cardTitle}>Couldn&apos;t load today&apos;s exercises</Text>

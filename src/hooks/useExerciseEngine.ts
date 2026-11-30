@@ -2,11 +2,13 @@ import { useCallback, useEffect, useRef, useState } from 'react';
 import { AppState } from 'react-native';
 import { Accelerometer, Gyroscope } from 'expo-sensors';
 import { Exercise, EnginePhase, SessionSummary, TiltLeg } from '../types/exercise';
+import {
+  assessCalibration, newRotationState, newTiltState, resetRotationRep, resetTiltRep, sessionFormScore, stepRotation, stepTilt,
+  TOO_FAST_PENALTY, magnitude, type RotationState, type TiltState, type Vector,
+} from '../engine/motion';
 import { playSound } from '../utils/sound';
 import { speak } from '../utils/speech';
 import { hapticLight, hapticSuccess, hapticWarning } from '../utils/haptics';
-
-type Vector = { x: number; y: number; z: number };
 
 /**
  * Task 2.4: sensor capture. Both the accelerometer and the gyroscope stream for the whole session at
@@ -16,6 +18,12 @@ type Vector = { x: number; y: number; z: number };
  *
  * React state is only updated ~12×/s (UI_INTERVAL_MS) even though samples arrive at 50 Hz, so the
  * screen doesn't re-render on every sample. Rep/flash/phase events are pushed immediately.
+ *
+ * The rep-counting math lives in src/engine/motion.ts (pure functions, tested by replaying traces).
+ * This hook owns timing, sensors, sound/speech/haptics and React state.
+ *
+ * Sensor listeners are subscribed once per screen and call the LATEST callbacks through refs, so a
+ * change in sets/reps can never leave them running stale logic.
  */
 export const SENSOR_HZ = 50;
 const SAMPLE_INTERVAL_MS = Math.round(1000 / SENSOR_HZ);
@@ -24,9 +32,11 @@ const CALIBRATION_SECONDS = 5;
 const REST_SECONDS = 30;
 const TOO_FAST_DEG_PER_SEC = 220;
 const TOO_FAST_COOLDOWN_MS = 4500;
-const GYRO_NOISE_FLOOR_RAD_S = 0.06;
-/** Low-pass filter strength for the accelerometer (0–1; lower = smoother). 0.25 at 50 Hz ≈ 6 Hz cutoff. */
-const ACCEL_SMOOTHING = 0.25;
+/** Re-run calibration at most this many times if the phone wasn't held still (then accept it). */
+const MAX_CALIBRATION_RETRIES = 2;
+/** Consecutive off-direction samples (~0.6 s) before the "same direction" cue. */
+const OFF_PLANE_CUE_SAMPLES = 30;
+const FORM_CUE_COOLDOWN_MS = 6000;
 /** Live sparkline: one point every ~100 ms, last ~6 s. */
 const TRACE_POINTS = 60;
 const TRACE_EVERY_N_SAMPLES = Math.max(1, Math.round(SENSOR_HZ / 10));
@@ -55,6 +65,10 @@ export interface EngineState {
   lastRepRom: number | null;
   flash: FlashKind;
   tooFastNotice: boolean;
+  /** Moving in a different direction than the first rep (tilt exercises). */
+  formNotice: boolean;
+  /** Calibration restarted because the phone moved. */
+  calibrationRetry: boolean;
   pausedReason: PauseReason;
   /** Measured sample rates over the last second. */
   accelHz: number;
@@ -62,18 +76,6 @@ export interface EngineState {
   /** Recent |accel| (g, gravity removed) and |gyro| (deg/s) for the live chart. */
   traceAccel: number[];
   traceGyro: number[];
-}
-
-function magnitude(v: Vector): number {
-  return Math.sqrt(v.x * v.x + v.y * v.y + v.z * v.z);
-}
-
-function vectorAngleDeg(a: Vector, b: Vector): number {
-  const magA = magnitude(a);
-  const magB = magnitude(b);
-  if (magA === 0 || magB === 0) return 0;
-  const cos = Math.max(-1, Math.min(1, (a.x * b.x + a.y * b.y + a.z * b.z) / (magA * magB)));
-  return (Math.acos(cos) * 180) / Math.PI;
 }
 
 function clamp(value: number, min: number, max: number): number {
@@ -117,6 +119,8 @@ export function useExerciseEngine(exercise: Exercise, options: EngineOptions = {
     lastRepRom: null,
     flash: null,
     tooFastNotice: false,
+    formNotice: false,
+    calibrationRetry: false,
     pausedReason: null,
     accelHz: 0,
     gyroHz: 0,
@@ -124,20 +128,26 @@ export function useExerciseEngine(exercise: Exercise, options: EngineOptions = {
     traceGyro: [],
   });
 
+  // Latest exercise + targets, read by the long-lived sensor listeners.
+  const configRef = useRef({ exercise, targetSets, targetReps });
+  configRef.current = { exercise, targetSets, targetReps };
+
   // Mutable engine state the sensor callbacks read/write synchronously (never stale between renders).
   const engineRef = useRef({
     phase: 'checking-sensors' as EnginePhase,
     calibrationSamples: [] as Vector[],
+    calibrationRetries: 0,
     needsCalibration: true,
-    baseline: null as Vector | null,
-    filtered: null as Vector | null,
-    cumulativeRotationDeg: 0,
-    leg: 'outbound' as TiltLeg,
+    tilt: null as TiltState | null,
+    rotation: newRotationState() as RotationState,
     reps: 0,
     set: 1,
     totalReps: 0,
-    repPeak: 0,
     romPerRep: [] as number[],
+    formPerRep: [] as number[],
+    tooFastThisRep: 0,
+    offPlaneRun: 0,
+    lastFormCueAt: 0,
     lastAngle: 0,
     lastSampleTime: 0,
     lastGyroTime: 0,
@@ -146,6 +156,9 @@ export function useExerciseEngine(exercise: Exercise, options: EngineOptions = {
     activeMs: 0,
     activeSince: 0,
     pauses: 0,
+    restLeft: 0,
+    /** What to go back to on Resume: an interrupted rest resumes its countdown. */
+    pausedFrom: null as 'active' | 'rest' | null,
     // rate measurement
     rateWindowStart: 0,
     accelCount: 0,
@@ -163,6 +176,7 @@ export function useExerciseEngine(exercise: Exercise, options: EngineOptions = {
 
   const flashTimeoutRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const tooFastTimeoutRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const formTimeoutRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const countdownIntervalRef = useRef<ReturnType<typeof setInterval> | null>(null);
   const restIntervalRef = useRef<ReturnType<typeof setInterval> | null>(null);
 
@@ -202,11 +216,30 @@ export function useExerciseEngine(exercise: Exercise, options: EngineOptions = {
       if (eng.speedEma < TOO_FAST_DEG_PER_SEC) return;
       if (now - eng.lastTooFastAt < TOO_FAST_COOLDOWN_MS) return;
       eng.lastTooFastAt = now;
+      eng.tooFastThisRep += 1;
       hapticWarning();
       speak('Try moving a little slower and steadier.');
       emit({ tooFastNotice: true });
       if (tooFastTimeoutRef.current) clearTimeout(tooFastTimeoutRef.current);
       tooFastTimeoutRef.current = setTimeout(() => emit({ tooFastNotice: false }), 2500);
+    },
+    [emit],
+  );
+
+  /** "Same direction as your first rep" cue, when the patient keeps moving off-plane. */
+  const maybeCueDirection = useCallback(
+    (offPlane: boolean) => {
+      const eng = engineRef.current;
+      eng.offPlaneRun = offPlane ? eng.offPlaneRun + 1 : 0;
+      const now = Date.now();
+      if (eng.offPlaneRun < OFF_PLANE_CUE_SAMPLES || now - eng.lastFormCueAt < FORM_CUE_COOLDOWN_MS) return;
+      eng.lastFormCueAt = now;
+      eng.offPlaneRun = 0;
+      hapticWarning();
+      speak('Try to move the same way as your first rep.');
+      emit({ formNotice: true });
+      if (formTimeoutRef.current) clearTimeout(formTimeoutRef.current);
+      formTimeoutRef.current = setTimeout(() => emit({ formNotice: false }), 3000);
     },
     [emit],
   );
@@ -224,7 +257,8 @@ export function useExerciseEngine(exercise: Exercise, options: EngineOptions = {
     eng.speedEma = 0;
     eng.activeSince = Date.now();
     eng.phase = 'active';
-    emit({ phase: 'active', calibrationCountdown: 0, pausedReason: null });
+    eng.pausedFrom = null;
+    emit({ phase: 'active', calibrationCountdown: 0, pausedReason: null, calibrationRetry: false });
   }, [emit]);
 
   const runCalibration = useCallback(() => {
@@ -242,20 +276,25 @@ export function useExerciseEngine(exercise: Exercise, options: EngineOptions = {
         return;
       }
       if (countdownIntervalRef.current) clearInterval(countdownIntervalRef.current);
-      if (exercise.sensorMode === 'tilt') {
-        const samples = eng.calibrationSamples;
-        eng.baseline = samples.length
-          ? samples.reduce(
-              (acc, s) => ({ x: acc.x + s.x / samples.length, y: acc.y + s.y / samples.length, z: acc.z + s.z / samples.length }),
-              { x: 0, y: 0, z: 0 },
-            )
-          : { x: 0, y: 0, z: 1 };
-        eng.filtered = eng.baseline;
+      if (configRef.current.exercise.sensorMode === 'tilt') {
+        const result = assessCalibration(eng.calibrationSamples);
+        if (!result.ok && eng.calibrationRetries < MAX_CALIBRATION_RETRIES) {
+          // The phone moved while it should have been still, so the start position would be wrong.
+          eng.calibrationRetries += 1;
+          hapticWarning();
+          speak("Let's try that again. Hold the phone still until the count ends.");
+          emit({ calibrationRetry: true });
+          runCalibrationRef.current();
+          return;
+        }
+        eng.tilt = newTiltState(result.baseline);
       }
       eng.needsCalibration = false;
       beginActive();
     }, 1000);
-  }, [beginActive, emit, exercise.sensorMode]);
+  }, [beginActive, emit]);
+  const runCalibrationRef = useRef(runCalibration);
+  runCalibrationRef.current = runCalibration;
 
   const finish = useCallback(() => {
     const eng = engineRef.current;
@@ -272,57 +311,77 @@ export function useExerciseEngine(exercise: Exercise, options: EngineOptions = {
     if (restIntervalRef.current) clearInterval(restIntervalRef.current);
     eng.set += 1;
     eng.reps = 0;
-    eng.leg = 'outbound';
-    eng.cumulativeRotationDeg = 0;
-    eng.repPeak = 0;
+    if (eng.tilt) resetTiltRep(eng.tilt);
+    resetRotationRep(eng.rotation);
+    eng.tooFastThisRep = 0;
     speak(`Set ${eng.set}. Begin when you're ready.`);
-    emit({ set: eng.set, reps: 0, progress: 0, leg: exercise.sensorMode === 'tilt' ? 'outbound' : null, restCountdown: REST_SECONDS });
+    emit({
+      set: eng.set, reps: 0, progress: 0, leg: configRef.current.exercise.sensorMode === 'tilt' ? 'outbound' : null,
+      restCountdown: REST_SECONDS,
+    });
     beginActive();
-  }, [beginActive, emit, exercise.sensorMode]);
+  }, [beginActive, emit]);
+
+  /** Count down the rest between sets from `seconds` (also used to resume an interrupted rest). */
+  const runRest = useCallback(
+    (seconds: number) => {
+      const eng = engineRef.current;
+      eng.phase = 'rest';
+      eng.restLeft = seconds;
+      emit({ phase: 'rest', restCountdown: seconds, pausedReason: null });
+      if (restIntervalRef.current) clearInterval(restIntervalRef.current);
+      restIntervalRef.current = setInterval(() => {
+        eng.restLeft -= 1;
+        if (eng.restLeft > 0) emit({ restCountdown: eng.restLeft });
+        else startNextSet();
+      }, 1000);
+    },
+    [emit, startNextSet],
+  );
 
   const completeRep = useCallback(
-    (rom: number | null) => {
+    (rom: number | null, planeScore: number) => {
       const eng = engineRef.current;
+      const { targetReps: repsGoal, targetSets: setsGoal } = configRef.current;
       eng.reps += 1;
       eng.totalReps += 1;
       if (rom !== null) eng.romPerRep.push(Math.round(rom));
+      eng.formPerRep.push(Math.max(0, planeScore - eng.tooFastThisRep * TOO_FAST_PENALTY));
+      eng.tooFastThisRep = 0;
       hapticSuccess();
       playSound('repComplete');
       triggerFlash('rep', 600);
 
-      if (eng.reps < targetReps) {
+      if (eng.reps < repsGoal) {
         speakRepCount(eng.reps);
         emit({ reps: eng.reps, totalReps: eng.totalReps, progress: 0, lastRepRom: rom === null ? null : Math.round(rom) });
         return;
       }
-      if (eng.set >= targetSets) {
+      if (eng.set >= setsGoal) {
         emit({ lastRepRom: rom === null ? null : Math.round(rom) });
         finish();
         return;
       }
       // set done -> rest
       stopActiveClock();
-      eng.phase = 'rest';
-      let left = REST_SECONDS;
       speak(`Set ${eng.set} done. Take a short rest.`);
-      emit({ phase: 'rest', reps: eng.reps, totalReps: eng.totalReps, progress: 0, restCountdown: left });
-      if (restIntervalRef.current) clearInterval(restIntervalRef.current);
-      restIntervalRef.current = setInterval(() => {
-        left -= 1;
-        if (left > 0) emit({ restCountdown: left });
-        else startNextSet();
-      }, 1000);
+      emit({ reps: eng.reps, totalReps: eng.totalReps, progress: 0 });
+      runRest(REST_SECONDS);
     },
-    [emit, finish, startNextSet, stopActiveClock, targetReps, targetSets, triggerFlash],
+    [emit, finish, runRest, stopActiveClock, triggerFlash],
   );
 
-  // 1. Check sensor availability once on mount.
+  // The listeners below live for the whole screen; they always call the newest versions of these.
+  const handlersRef = useRef({ completeRep, maybeWarnTooFast, maybeCueDirection, emitThrottled, triggerFlash });
+  handlersRef.current = { completeRep, maybeWarnTooFast, maybeCueDirection, emitThrottled, triggerFlash };
+
+  // 1. Check sensor availability once per exercise.
+  const sensorMode = exercise.sensorMode;
   useEffect(() => {
     let mounted = true;
     (async () => {
       try {
-        const available =
-          exercise.sensorMode === 'tilt' ? await Accelerometer.isAvailableAsync() : await Gyroscope.isAvailableAsync();
+        const available = sensorMode === 'tilt' ? await Accelerometer.isAvailableAsync() : await Gyroscope.isAvailableAsync();
         if (!mounted) return;
         const phase: EnginePhase = available ? 'intro' : 'sensors-unavailable';
         engineRef.current.phase = phase;
@@ -336,8 +395,7 @@ export function useExerciseEngine(exercise: Exercise, options: EngineOptions = {
     return () => {
       mounted = false;
     };
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [exercise.id]);
+  }, [emit, sensorMode]);
 
   // 2. Stream both sensors for the lifetime of the screen; behavior branches on the phase in engineRef.
   useEffect(() => {
@@ -361,86 +419,63 @@ export function useExerciseEngine(exercise: Exercise, options: EngineOptions = {
       eng.accelCount = 0;
       eng.gyroCount = 0;
       eng.rateWindowStart = now;
-      emitThrottled({ accelHz: aHz, gyroHz: gHz });
+      handlersRef.current.emitThrottled({ accelHz: aHz, gyroHz: gHz });
     };
 
     const handleAccel = (sample: Vector) => {
+      const h = handlersRef.current;
+      const { exercise: ex, targetReps: repsGoal } = configRef.current;
       const now = Date.now();
       eng.accelCount += 1;
       tickRate(now);
 
       if (++eng.traceCounter % TRACE_EVERY_N_SAMPLES === 0 && (eng.phase === 'active' || eng.phase === 'calibrating')) {
         eng.traceAccel = pushTrace(eng.traceAccel, Math.abs(magnitude(sample) - 1));
-        emitThrottled({ traceAccel: eng.traceAccel, traceGyro: eng.traceGyro });
+        h.emitThrottled({ traceAccel: eng.traceAccel, traceGyro: eng.traceGyro });
       }
-      if (exercise.sensorMode !== 'tilt') return;
+      if (ex.sensorMode !== 'tilt') return;
 
       if (eng.phase === 'calibrating') {
         eng.calibrationSamples.push(sample);
         return;
       }
-      if (eng.phase !== 'active' || !eng.baseline) return;
+      if (eng.phase !== 'active' || !eng.tilt) return;
 
-      const f = eng.filtered ?? sample;
-      eng.filtered = {
-        x: f.x + ACCEL_SMOOTHING * (sample.x - f.x),
-        y: f.y + ACCEL_SMOOTHING * (sample.y - f.y),
-        z: f.z + ACCEL_SMOOTHING * (sample.z - f.z),
-      };
-      const angle = vectorAngleDeg(eng.filtered, eng.baseline);
+      const step = stepTilt(eng.tilt, sample, { targetDeg: ex.targetAngleDeg ?? 60, returnDeg: ex.returnAngleDeg ?? 20 });
       const dtSec = eng.lastSampleTime ? (now - eng.lastSampleTime) / 1000 : 0;
-      if (dtSec > 0) maybeWarnTooFast(Math.abs(angle - eng.lastAngle) / dtSec);
-      eng.lastAngle = angle;
+      if (dtSec > 0) h.maybeWarnTooFast(Math.abs(step.angle - eng.lastAngle) / dtSec);
+      eng.lastAngle = step.angle;
       eng.lastSampleTime = now;
-      eng.repPeak = Math.max(eng.repPeak, angle);
+      h.maybeCueDirection(step.offPlane);
 
-      const target = exercise.targetAngleDeg ?? 60;
-      const ret = exercise.returnAngleDeg ?? 20;
-      const diagramAngle = clamp(angle, 0, exercise.diagram === 'dial' ? 180 : 90);
-
-      if (eng.leg === 'outbound') {
-        emitThrottled({ progress: clamp(angle / target, 0, 1), leg: 'outbound', diagramAngle });
-        if (angle >= target) {
-          eng.leg = 'inbound';
-          hapticLight();
-          playSound('ready');
-          if (eng.reps === 0 && eng.set === 1) speak('Great. Now slowly bring it back.');
-          triggerFlash('target', 400);
-        }
-      } else {
-        const span = Math.max(1, target - ret);
-        emitThrottled({ progress: clamp((target - angle) / span, 0, 1), leg: 'inbound', diagramAngle });
-        if (angle <= ret) {
-          eng.leg = 'outbound';
-          const rom = eng.repPeak;
-          eng.repPeak = 0;
-          completeRep(rom);
-        }
+      const diagramAngle = clamp(step.effectiveAngle, 0, ex.diagram === 'dial' ? 180 : 90);
+      h.emitThrottled({ progress: step.progress, leg: step.leg, diagramAngle });
+      if (step.reachedTarget) {
+        hapticLight();
+        playSound('ready');
+        if (eng.reps === 0 && eng.set === 1) speak('Great. Now slowly bring it back.');
+        h.triggerFlash('target', 400);
       }
+      if (step.rep && eng.reps < repsGoal) h.completeRep(step.rep.romDeg, step.rep.formScore);
     };
 
     const handleGyro = (sample: Vector) => {
+      const h = handlersRef.current;
+      const { exercise: ex } = configRef.current;
       const now = Date.now();
       eng.gyroCount += 1;
-      const magnitudeRadS = magnitude(sample);
-      const degPerSec = (magnitudeRadS * 180) / Math.PI;
+      const degPerSec = (magnitude(sample) * 180) / Math.PI;
       if (++eng.gyroTraceCounter % TRACE_EVERY_N_SAMPLES === 0 && (eng.phase === 'active' || eng.phase === 'calibrating')) {
         eng.traceGyro = pushTrace(eng.traceGyro, degPerSec);
       }
-      if (exercise.sensorMode !== 'rotation' || eng.phase !== 'active') return;
+      if (ex.sensorMode !== 'rotation' || eng.phase !== 'active') return;
 
       const dtSec = eng.lastGyroTime ? Math.min(0.25, (now - eng.lastGyroTime) / 1000) : 0;
       eng.lastGyroTime = now;
-      maybeWarnTooFast(degPerSec);
-      if (magnitudeRadS > GYRO_NOISE_FLOOR_RAD_S && dtSec > 0) {
-        eng.cumulativeRotationDeg += degPerSec * dtSec;
-      }
-      const target = exercise.targetRotationDeg ?? 360;
-      emitThrottled({ progress: clamp(eng.cumulativeRotationDeg / target, 0, 1), diagramAngle: eng.cumulativeRotationDeg % 360 });
-      if (eng.cumulativeRotationDeg >= target) {
-        eng.cumulativeRotationDeg = Math.max(0, eng.cumulativeRotationDeg - target);
-        completeRep(null);
-      }
+      h.maybeWarnTooFast(degPerSec);
+      const step = stepRotation(eng.rotation, sample, dtSec, ex.targetRotationDeg ?? 360);
+      h.emitThrottled({ progress: step.progress, diagramAngle: (eng.rotation.cumulativeDeg % 360 + 360) % 360 });
+      if (step.rep) h.completeRep(null, step.rep.formScore);
     };
 
     const accelSub = Accelerometer.addListener(handleAccel);
@@ -451,25 +486,26 @@ export function useExerciseEngine(exercise: Exercise, options: EngineOptions = {
       gyroSub.remove();
       if (flashTimeoutRef.current) clearTimeout(flashTimeoutRef.current);
       if (tooFastTimeoutRef.current) clearTimeout(tooFastTimeoutRef.current);
+      if (formTimeoutRef.current) clearTimeout(formTimeoutRef.current);
       if (countdownIntervalRef.current) clearInterval(countdownIntervalRef.current);
       if (restIntervalRef.current) clearInterval(restIntervalRef.current);
     };
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [exercise.id]);
+  }, []);
 
   const start = useCallback(() => {
     const eng = engineRef.current;
     Object.assign(eng, {
-      baseline: null, filtered: null, cumulativeRotationDeg: 0, leg: 'outbound', reps: 0, set: 1, totalReps: 0,
-      repPeak: 0, romPerRep: [], lastAngle: 0, activeMs: 0, activeSince: 0, pauses: 0,
-      accelRates: [], gyroRates: [], traceAccel: [], traceGyro: [], needsCalibration: true,
+      tilt: null, rotation: newRotationState(), reps: 0, set: 1, totalReps: 0, romPerRep: [], formPerRep: [],
+      tooFastThisRep: 0, offPlaneRun: 0, lastAngle: 0, activeMs: 0, activeSince: 0, pauses: 0, calibrationRetries: 0,
+      accelRates: [], gyroRates: [], traceAccel: [], traceGyro: [], needsCalibration: true, pausedFrom: null,
     });
     emit({
-      reps: 0, set: 1, totalReps: 0, progress: 0, leg: exercise.sensorMode === 'tilt' ? 'outbound' : null,
-      diagramAngle: 0, flash: null, tooFastNotice: false, lastRepRom: null, traceAccel: [], traceGyro: [],
+      reps: 0, set: 1, totalReps: 0, progress: 0, leg: configRef.current.exercise.sensorMode === 'tilt' ? 'outbound' : null,
+      diagramAngle: 0, flash: null, tooFastNotice: false, formNotice: false, calibrationRetry: false, lastRepRom: null,
+      traceAccel: [], traceGyro: [],
     });
     runCalibration();
-  }, [emit, exercise.sensorMode, runCalibration]);
+  }, [emit, runCalibration]);
 
   /** Pause live tracking (Pause button, or automatically when the app is backgrounded — F05). */
   const pause = useCallback(
@@ -478,28 +514,39 @@ export function useExerciseEngine(exercise: Exercise, options: EngineOptions = {
       if (eng.phase === 'calibrating') {
         if (countdownIntervalRef.current) clearInterval(countdownIntervalRef.current);
         eng.needsCalibration = true;
-      } else if (eng.phase !== 'active') {
+        eng.pausedFrom = 'active';
+      } else if (eng.phase === 'rest') {
+        // Freeze the rest countdown too, so the next set never starts while the app is in the background.
+        if (restIntervalRef.current) clearInterval(restIntervalRef.current);
+        eng.pausedFrom = 'rest';
+      } else if (eng.phase === 'active') {
+        stopActiveClock();
+        eng.pausedFrom = 'active';
+      } else {
         return;
       }
-      stopActiveClock();
       eng.pauses += 1;
       eng.phase = 'paused';
-      emit({ phase: 'paused', pausedReason: reason, tooFastNotice: false });
+      emit({ phase: 'paused', pausedReason: reason, tooFastNotice: false, formNotice: false });
     },
     [emit, stopActiveClock],
   );
 
-  /** Resume where the patient left off; re-runs the 3-second calibration only if it was interrupted. */
+  /** Resume where the patient left off; re-runs calibration only if it was interrupted. */
   const resume = useCallback(() => {
     const eng = engineRef.current;
     if (eng.phase !== 'paused') return;
+    if (eng.pausedFrom === 'rest') {
+      runRest(Math.max(1, eng.restLeft));
+      return;
+    }
     if (eng.needsCalibration) {
       runCalibration();
       return;
     }
     speak("Welcome back. Let's keep going.");
     beginActive();
-  }, [beginActive, runCalibration]);
+  }, [beginActive, runCalibration, runRest]);
 
   const skipRest = useCallback(() => {
     if (engineRef.current.phase === 'rest') startNextSet();
@@ -532,6 +579,9 @@ export function useExerciseEngine(exercise: Exercise, options: EngineOptions = {
       romPerRep: roms,
       avgRomDeg: avg(roms),
       peakRomDeg: roms.length ? Math.max(...roms) : null,
+      formScore: sessionFormScore(eng.formPerRep),
+      formPerRep: eng.formPerRep.slice(),
+      calibrationRetries: eng.calibrationRetries,
       accelHz: avg(eng.accelRates),
       gyroHz: avg(eng.gyroRates),
       requestedHz: SENSOR_HZ,

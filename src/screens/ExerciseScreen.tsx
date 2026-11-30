@@ -252,6 +252,11 @@ function ExerciseSession({
       <View style={[styles.fullScreen, { backgroundColor: colors.textPrimary }]}>
         <View style={styles.centered}>
           <Text style={[type.h1, styles.onDark]}>Hold Still</Text>
+          {state.calibrationRetry && (
+            <Text style={[type.body, styles.onDark, { textAlign: 'center' }]}>
+              The phone moved a little, so we're starting the count again.
+            </Text>
+          )}
           <View style={{ height: spacing.md }} />
           <MotionDiagram
             kind={exercise.diagram}
@@ -378,6 +383,11 @@ function ExerciseSession({
               {state.tooFastNotice && (
                 <View style={styles.noticeBadge}>
                   <Text style={styles.noticeText}>Slow and steady wins — ease up a little</Text>
+                </View>
+              )}
+              {state.formNotice && !state.tooFastNotice && (
+                <View style={styles.noticeBadge}>
+                  <Text style={styles.noticeText}>Move the same way as your first rep</Text>
                 </View>
               )}
             </>

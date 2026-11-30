@@ -6,9 +6,9 @@
  * orientation and the orientation it was in during calibration.
  *
  * A "rotation" exercise is measured with the gyroscope: the user makes a
- * circular motion (shoulder circles, wrist circles, ankle circles). We
- * integrate the total angular speed over time, so the app doesn't need to
- * know or guess which physical axis the circle happens around.
+ * circular or twisting motion (shoulder circles, trunk rotation). The engine
+ * learns the main axis the patient is turning around and only counts
+ * rotation around it (src/engine/motion.ts), so shaking doesn't add reps.
  */
 export type SensorMode = 'tilt' | 'rotation';
 
@@ -77,6 +77,11 @@ export interface SessionSummary {
   romPerRep: number[];
   avgRomDeg: number | null;
   peakRomDeg: number | null;
+  /** 0–100: same direction every rep, steady speed (see src/engine/motion.ts). Null if no reps. */
+  formScore: number | null;
+  formPerRep: number[];
+  /** Times calibration restarted because the phone moved. */
+  calibrationRetries: number;
   /** Achieved sensor rates for this session (task 2.4 evaluation data). */
   accelHz: number | null;
   gyroHz: number | null;

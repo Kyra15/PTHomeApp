@@ -1,4 +1,4 @@
-import React, { useCallback, useEffect, useState } from 'react';
+import React, { useCallback, useEffect, useRef, useState } from 'react';
 import { ActivityIndicator, ScrollView, StyleSheet, Text, View } from 'react-native';
 import { SafeAreaView } from 'react-native-safe-area-context';
 import Svg, { Circle, Path } from 'react-native-svg';
@@ -7,8 +7,11 @@ import type { NativeStackScreenProps } from '@react-navigation/native-stack';
 import { RootStackParamList } from '../navigation/types';
 import { getExerciseById } from '../data/exercises';
 import { BigButton } from '../components/BigButton';
-import { getToday, isManual, localDateString, saveSession } from '../lib/api';
-import type { TodayItem } from '../lib/api';
+import { getToday, isManual, localDateString } from '../lib/api';
+import type { SessionUpload, TodayItem } from '../lib/api';
+import type { SessionSummary } from '../types/exercise';
+import { enqueue, newSessionId, upload } from '../lib/sessionQueue';
+import { formLabel } from '../engine/motion';
 import { colors, radii, spacing, type } from '../theme/theme';
 
 type Props = NativeStackScreenProps<RootStackParamList, 'Complete'>;
@@ -28,12 +31,40 @@ function formatDuration(seconds: number): string {
   return m ? `${m} min ${s.toString().padStart(2, '0')} s` : `${s} s`;
 }
 
-type SaveState = 'idle' | 'saving' | 'saved' | 'failed';
+function toUpload(summary: SessionSummary, planId: string, sessionId: string): SessionUpload {
+  return {
+    client_session_id: sessionId,
+    plan_id: planId,
+    local_date: localDateString(),
+    reps_completed: summary.repsCompleted,
+    sets_completed: summary.setsCompleted,
+    target_sets: summary.targetSets,
+    target_reps: summary.targetReps,
+    duration_seconds: summary.durationSeconds,
+    avg_rom_degrees: summary.avgRomDeg,
+    form_score: summary.formScore,
+    completed: summary.completed,
+    summary: {
+      rom_per_rep: summary.romPerRep,
+      form_per_rep: summary.formPerRep,
+      peak_rom_degrees: summary.peakRomDeg,
+      calibration_retries: summary.calibrationRetries,
+      accel_hz: summary.accelHz,
+      gyro_hz: summary.gyroHz,
+      requested_hz: summary.requestedHz,
+      pauses: summary.pauses,
+      exercise_slug: summary.exerciseId,
+    },
+  };
+}
+
+type SaveState = 'idle' | 'saving' | 'saved' | 'queued' | 'failed';
 
 /**
  * Session summary. For a program exercise (planId set) the session is saved to exercise_logs so
  * the dashboard marks it done (F04) and the therapist can review it later; practice runs from the
- * library aren't saved. Task 2.6 will add form score + comparison to the previous session.
+ * library aren't saved. The session is written to the phone first (src/lib/sessionQueue.ts), so a
+ * failed upload is retried later instead of lost.
  */
 export function CompleteScreen({ route, navigation }: Props) {
   const { summary, planId } = route.params;
@@ -41,40 +72,29 @@ export function CompleteScreen({ route, navigation }: Props) {
   const [saveState, setSaveState] = useState<SaveState>(planId ? 'saving' : 'idle');
   const [saveError, setSaveError] = useState<string | null>(null);
   const [next, setNext] = useState<TodayItem | null>(null);
+  // One id per finished session, kept across retries, so the server can never count it twice.
+  const sessionId = useRef(newSessionId()).current;
+  const queued = useRef(false);
 
   const save = useCallback(async () => {
     if (!planId) return;
     setSaveState('saving');
-    const { error } = await saveSession({
-      plan_id: planId,
-      local_date: localDateString(),
-      reps_completed: summary.repsCompleted,
-      sets_completed: summary.setsCompleted,
-      target_sets: summary.targetSets,
-      target_reps: summary.targetReps,
-      duration_seconds: summary.durationSeconds,
-      avg_rom_degrees: summary.avgRomDeg,
-      completed: summary.completed,
-      summary: {
-        rom_per_rep: summary.romPerRep,
-        peak_rom_degrees: summary.peakRomDeg,
-        accel_hz: summary.accelHz,
-        gyro_hz: summary.gyroHz,
-        requested_hz: summary.requestedHz,
-        pauses: summary.pauses,
-        exercise_slug: summary.exerciseId,
-      },
-    });
-    if (error) {
+    if (!queued.current) {
+      queued.current = true;
+      await enqueue(toUpload(summary, planId, sessionId));
+    }
+    const { ok, queued: stillQueued, error } = await upload(sessionId);
+    if (!ok) {
       setSaveError(error);
-      setSaveState('failed');
+      setSaveState(stillQueued ? 'queued' : 'failed');
       return;
     }
     setSaveState('saved');
     const today = await getToday();
     // Manual activities are ticked off on the Today screen, so "Next" only offers tracked exercises.
     setNext(today.data?.exercises.find((e) => !e.done && !isManual(e)) ?? null);
-  }, [planId, summary]);
+
+  }, [planId, sessionId, summary]);
 
   useEffect(() => {
     save();
@@ -103,6 +123,11 @@ export function CompleteScreen({ route, navigation }: Props) {
           />
         </View>
         {summary.peakRomDeg !== null && <Text style={styles.caption}>Best rep: {summary.peakRomDeg}° of movement</Text>}
+        {summary.formScore !== null && (
+          <Text style={styles.caption}>
+            Form {summary.formScore}/100 · {formLabel(summary.formScore)}
+          </Text>
+        )}
 
         {planId ? (
           <View style={styles.saveRow}>
@@ -118,6 +143,11 @@ export function CompleteScreen({ route, navigation }: Props) {
                 <Text style={[styles.caption, { color: colors.motionSuccess }]}>Saved. Your care team can see this session.</Text>
               </>
             )}
+            {saveState === 'queued' && (
+              <Text style={[styles.caption, { color: colors.textSecondary }]}>
+                Saved on your phone. It will upload by itself next time you open Today. ({saveError})
+              </Text>
+            )}
             {saveState === 'failed' && <Text style={[styles.caption, { color: colors.danger }]}>Not saved: {saveError}</Text>}
           </View>
         ) : (
@@ -126,7 +156,7 @@ export function CompleteScreen({ route, navigation }: Props) {
       </ScrollView>
 
       <View style={styles.buttons}>
-        {saveState === 'failed' && <BigButton label="Try Saving Again" onPress={save} />}
+        {saveState === 'queued' && <BigButton label="Try Uploading Now" onPress={save} />}
         {next && (
           <BigButton
             label={`Next: ${next.exercise.name}`}

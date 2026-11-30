@@ -10,18 +10,29 @@ export interface PendingInvitation {
   expires_at: string | null;
 }
 
-type ApiResult<T> = { data: T | null; error: string | null; code?: string };
+/** status: the HTTP status, or 0 when the server couldn't be reached / didn't answer in time. */
+type ApiResult<T> = { data: T | null; error: string | null; code?: string; status?: number };
 
 const OFFLINE = "We couldn't reach the server. Check your connection and try again.";
+const TOO_SLOW = 'The server is taking too long to answer. It may be waking up — please try again in a minute.';
+/**
+ * The free Render server sleeps when idle and can take up to about a minute to wake, so requests wait a
+ * while, but never forever (code review M4). Screens show "waking up" after SLOW_HINT_MS.
+ */
+export const REQUEST_TIMEOUT_MS = 60_000;
+export const SLOW_HINT_MS = 5_000;
 
 async function authed<T>(path: string, init: RequestInit = {}): Promise<ApiResult<T>> {
-  if (!API_BASE) return { data: null, error: 'The app is not connected to the server yet.' };
+  if (!API_BASE) return { data: null, error: 'The app is not connected to the server yet.', status: 0 };
+  const ctrl = new AbortController();
+  const timer = setTimeout(() => ctrl.abort(), REQUEST_TIMEOUT_MS);
   try {
     const { data: s } = await supabase.auth.getSession();
     const token = s.session?.access_token;
-    if (!token) return { data: null, error: 'Please sign in again.' };
+    if (!token) return { data: null, error: 'Please sign in again.', status: 401 };
     const resp = await fetch(`${API_BASE}${path}`, {
       ...init,
+      signal: ctrl.signal,
       headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${token}`, ...(init.headers ?? {}) },
     });
     const body = await resp.json().catch(() => ({}));
@@ -32,6 +43,7 @@ async function authed<T>(path: string, init: RequestInit = {}): Promise<ApiResul
         data: null,
         error: "The app server didn't accept your sign-in. Its Supabase settings probably don't match the app's — tap \"Check connection\" below.",
         code: 'unauthorized',
+        status: 401,
       };
     }
     if (!resp.ok) {
@@ -39,11 +51,14 @@ async function authed<T>(path: string, init: RequestInit = {}): Promise<ApiResul
         data: null,
         error: typeof body.error === 'string' ? body.error : 'Something went wrong. Please try again.',
         code: typeof body.code === 'string' ? body.code : undefined,
+        status: resp.status,
       };
     }
-    return { data: body as T, error: null };
+    return { data: body as T, error: null, status: resp.status };
   } catch {
-    return { data: null, error: OFFLINE };
+    return { data: null, error: ctrl.signal.aborted ? TOO_SLOW : OFFLINE, status: 0 };
+  } finally {
+    clearTimeout(timer);
   }
 }
 
@@ -123,6 +138,8 @@ export function localDateString(d: Date = new Date()): string {
 export const getToday = () => authed<TodayResponse>(`/patient/today?date=${localDateString()}`);
 
 export interface SessionUpload {
+  /** Made on the phone; lets the server ignore a retry of an upload that already worked. */
+  client_session_id: string;
   plan_id: string;
   local_date: string;
   reps_completed: number;
@@ -131,6 +148,7 @@ export interface SessionUpload {
   target_reps: number;
   duration_seconds: number;
   avg_rom_degrees: number | null;
+  form_score: number | null;
   completed: boolean;
   summary: Record<string, unknown>;
 }
@@ -143,7 +161,7 @@ export const checkManualActivity = (planId: string, done: boolean) =>
   });
 
 export const saveSession = (body: SessionUpload) =>
-  authed<{ session: { id: string; local_date: string; completed: boolean } }>('/patient/sessions', {
+  authed<{ session: { id: string; local_date: string; completed: boolean }; duplicate?: boolean }>('/patient/sessions', {
     method: 'POST',
     body: JSON.stringify(body),
   });

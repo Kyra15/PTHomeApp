@@ -27,7 +27,7 @@ function explainNetworkError(url: string): string {
     return 'On a phone, localhost / 127.0.0.1 means the phone itself. Use your Mac\'s Wi-Fi IP or your Render URL in .env.local, then rebuild.';
   }
   if (isLocal(url)) {
-    return 'Check that the phone is on the same Wi-Fi as the Mac, the server is running (flask … --host 0.0.0.0), and Settings → Privacy & Security → Local Network → Home PT Coach is ON.';
+    return 'Check that the phone is on the same Wi-Fi as the Mac, the server is running (flask … --host 0.0.0.0), and Settings → Privacy & Security → Local Network → Kinetic is ON.';
   }
   return 'The phone can\'t open this address. Check it for typos in .env.local (then rebuild the app), and try opening it in Safari on the phone.';
 }
