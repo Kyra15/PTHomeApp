@@ -14,10 +14,15 @@ Build for deployment: `npm run build` (output in `dist/`).
 
 ## Accounts
 
-**Create a clinician account** is open sign-up: name, email, password and (optionally) an office / clinic
-name. The form calls `POST /admin/therapists` on the backend, which creates the Supabase user and sets its role
-to `therapist` (the publishable key in `.env.local` can never set a role on its own). Therapists who enter the
-same office name can transfer patients to each other.
+**Create a clinician account**: name, email, password (8+ characters), and an office choice: join an existing
+office with its **join code**, set up a new office (you get its code), or skip. The form calls
+`POST /admin/therapists` on the backend, which creates the Supabase user and sets its role to `therapist` (the
+publishable key in `.env.local` can never set a role on its own). The account must **confirm its email** before it
+can sign in; the confirmation link brings you back to `/sign-in?confirmed=1`. Therapists in the same office can
+transfer patients to each other; the office card on the Patients page shows the join code to share.
+
+Every signed-in page shows a "demo accounts only" banner until the items in `docs/compliance.md` are done
+(`VITE_DEMO_NOTICE=false` hides it).
 
 ## Patient roster
 

@@ -557,3 +557,25 @@ a.btn-secondary { text-decoration: none; }
 .table-card { overflow-x: auto; }
 .patient-table th, .patient-table td { padding-left: 18px; padding-right: 18px; }
 .patient-table .row-actions { flex-wrap: nowrap; }
+
+/* ---------- sign-up office choice ---------- */
+fieldset.field { border: 0; padding: 0; margin: 0 0 18px; min-width: 0; }
+fieldset.field legend { font-size: 13px; font-weight: 700; margin-bottom: 8px; color: var(--text); padding: 0; }
+.field label.radio-row { display: flex; align-items: center; gap: 10px; font-size: 14px; font-weight: 500; margin-bottom: 8px; cursor: pointer; }
+.field .radio-row input { width: auto; padding: 0; margin: 0; border: 0; accent-color: var(--accent); }
+.auth-form .btn-primary { text-align: center; text-decoration: none; display: block; }
+
+/* ---------- demo-data notice (code review H5) ---------- */
+.demo-banner {
+  background: #FFF4E5;
+  color: #7A4A00;
+  border-bottom: 1px solid #F3D9AE;
+  padding: 8px 40px;
+  font-size: 13px;
+  font-weight: 600;
+}
+@media (max-width: 900px) { .demo-banner { padding-left: 20px; padding-right: 20px; } }
+
+/* ---------- office card on the Patients page ---------- */
+.office-card { display: flex; align-items: center; gap: 16px; flex-wrap: wrap; margin-bottom: 20px; }
+.office-card .code-box { margin: 0; }

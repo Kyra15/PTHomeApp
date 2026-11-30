@@ -1,6 +1,7 @@
 import { useState } from 'react';
 import type { FormEvent } from 'react';
 import { Check, Copy } from 'lucide-react';
+import { emailProblem } from '../lib/inviteText';
 import { Modal } from './Modal';
 import { createInvitation, formatCode } from '../lib/api';
 import type { DeliveryInfo, Invitation } from '../lib/api';
@@ -8,13 +9,6 @@ import type { DeliveryInfo, Invitation } from '../lib/api';
 interface Props {
   onClose: () => void;
   onCreated: () => void;
-}
-
-export function emailProblem(error: string | null): string {
-  if (error === 'not_configured') {
-    return "The server has no email provider set up (RESEND_API_KEY is missing), so no email was sent. Share the code or link below yourself.";
-  }
-  return `The email couldn't be sent${error ? `: ${error}` : ''}. Share the code or link below yourself.`;
 }
 
 /** Invite a patient by email. After sending, shows the code so it can also be read out or texted. */
@@ -55,11 +49,7 @@ export function InviteModal({ onClose, onCreated }: Props) {
           {sent.email_sent
             ? `We emailed ${sent.invitation.email}.`
             : emailProblem(sent.email_error)}
-          {sent.existing_patient
-            ? sent.push_sent
-              ? ' They already use Kinetic, so they also got a push notification and an in-app invitation.'
-              : ' They already use Kinetic, so the invitation will show up on their app home screen.'
-            : ' They will create an account with this email, confirm it, then enter the code.'}
+          {' New to Kinetic? They create an account with this email, confirm it, then enter the code. Already using the app? The invitation also appears on their home screen.'}
         </p>
         <div className="code-box">
           <span className="code-box-code">{code}</span>

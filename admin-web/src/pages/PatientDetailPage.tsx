@@ -12,12 +12,10 @@ import {
   Pencil,
   Plus,
   RotateCw,
-  Search,
   TrendingUp,
   Trash2,
 } from 'lucide-react';
 import { AppShell } from '../components/AppShell';
-import { Modal } from '../components/Modal';
 import { StatCard } from '../components/StatCard';
 import { StatusPill } from '../components/StatusPill';
 import {
@@ -28,75 +26,13 @@ import {
   getPatientProgram,
   isManualExercise,
   listLibrary,
-  MANUAL_INSTRUCTIONS_MAX,
-  MANUAL_NAME_MAX,
   savePatientProgram,
 } from '../lib/api';
-import type { PatientProgram, ProgramExercise, ProgramItemInput } from '../lib/api';
-
-const AREA_ORDER = ['Shoulder', 'Elbow & Wrist', 'Back & Core', 'Hip', 'Knee', 'Ankle & Foot'];
-const EVERY_DAY = [0, 1, 2, 3, 4, 5, 6];
-const MAX_SETS = 10;
-const MAX_REPS = 50;
-
-interface ManualFields {
-  name: string;
-  instructions: string;
-}
-
-/**
- * One row of the program being edited. A library exercise has `exercise`; a manual (check-off) activity
- * has `manual`, plus `exercise` once it has been saved (its private exercises row).
- */
-interface DraftItem {
-  key: string;
-  exercise: ProgramExercise | null;
-  manual: ManualFields | null;
-  sets: number;
-  reps: number;
-  days: number[];
-}
-
-let newKey = 0;
-const nextKey = () => `new-${++newKey}`;
-
-function itemName(i: DraftItem): string {
-  return i.manual?.name || i.exercise?.name || 'Activity';
-}
-
-function toDraft(data: PatientProgram): DraftItem[] {
-  return data.program.map((p) => ({
-    key: p.exercise.id,
-    exercise: p.exercise,
-    manual: isManualExercise(p.exercise) ? { name: p.exercise.name, instructions: p.exercise.description ?? '' } : null,
-    sets: p.sets,
-    reps: p.reps,
-    days: [...p.days_of_week],
-  }));
-}
-
-function sameDraft(a: DraftItem[], b: DraftItem[]): boolean {
-  const sig = (d: DraftItem[]) =>
-    JSON.stringify(d.map((i) => [i.key, i.manual?.name, i.manual?.instructions, i.sets, i.reps, [...i.days].sort()]));
-  return sig(a) === sig(b);
-}
-
-function toInput(i: DraftItem): ProgramItemInput {
-  if (i.manual) {
-    return {
-      ...(i.exercise ? { exercise_id: i.exercise.id } : {}),
-      manual: { name: i.manual.name.trim(), instructions: i.manual.instructions.trim() },
-      sets: 1,
-      reps: 1,
-      days_of_week: i.days,
-    };
-  }
-  return { exercise_id: i.exercise!.id, sets: i.sets, reps: i.reps, days_of_week: i.days };
-}
-
-function clamp(n: number, lo: number, hi: number) {
-  return Math.max(lo, Math.min(hi, n));
-}
+import type { PatientProgram, ProgramExercise } from '../lib/api';
+import { AddExerciseModal } from '../components/AddExerciseModal';
+import { ManualActivityModal } from '../components/ManualActivityModal';
+import { clamp, EVERY_DAY, itemName, MAX_REPS, MAX_SETS, nextKey, sameDraft, toDraft, toInput } from '../lib/programDraft';
+import type { DraftItem, ManualFields } from '../lib/programDraft';
 
 /**
  * Patient Detail & Program editor (Flow 6 / F10, F12). Shows the patient's stats and recent sessions,
@@ -487,6 +423,7 @@ export function PatientDetailPage() {
                 <th>Exercise</th>
                 <th>Reps</th>
                 <th>Avg. range</th>
+                <th title="0–100: same direction every rep, steady speed">Form</th>
                 <th>Time</th>
                 <th>Result</th>
               </tr>
@@ -501,6 +438,7 @@ export function PatientDetailPage() {
                     {!s.manual && s.target_reps_total ? ` / ${s.target_reps_total}` : ''}
                   </td>
                   <td>{s.avg_rom_degrees === null ? '—' : `${Math.round(s.avg_rom_degrees)}°`}</td>
+                  <td>{s.form_score === null || s.form_score === undefined ? '—' : `${Math.round(s.form_score)}`}</td>
                   <td>{s.duration_seconds === null ? '—' : `${Math.floor(s.duration_seconds / 60)}:${String(s.duration_seconds % 60).padStart(2, '0')}`}</td>
                   <td>
                     <span className={`pill ${s.completed ? 'pill-success' : 'pill-warning'}`}>
@@ -531,162 +469,5 @@ export function PatientDetailPage() {
         />
       ) : null}
     </AppShell>
-  );
-}
-
-function AddExerciseModal({
-  library,
-  chosen,
-  onAdd,
-  onClose,
-}: {
-  library: ProgramExercise[] | null;
-  chosen: Set<string>;
-  onAdd: (ex: ProgramExercise) => void;
-  onClose: () => void;
-}) {
-  const [query, setQuery] = useState('');
-  const [area, setArea] = useState<string | null>(null);
-
-  const areas = useMemo(() => {
-    const present = new Set((library ?? []).map((r) => r.body_area));
-    return AREA_ORDER.filter((a) => present.has(a)).concat([...present].filter((a) => !AREA_ORDER.includes(a)).sort());
-  }, [library]);
-
-  const shown = useMemo(() => {
-    const q = query.trim().toLowerCase();
-    return (library ?? [])
-      .filter((r) => !area || r.body_area === area)
-      .filter((r) => !q || [r.name, r.body_area, r.description ?? '', ...(r.tags ?? [])].join(' ').toLowerCase().includes(q));
-  }, [library, query, area]);
-
-  return (
-    <Modal title="Add exercises" onClose={onClose} wide>
-      <div className="search-input modal-search">
-        <Search size={16} />
-        <input
-          autoFocus
-          placeholder="Search by name, body area or tag..."
-          value={query}
-          onChange={(e) => setQuery(e.target.value)}
-          aria-label="Search the exercise library"
-        />
-      </div>
-      <div className="filter-tabs filter-tabs-compact">
-        {[null, ...areas].map((a) => (
-          <button
-            key={a ?? 'all'}
-            className={`filter-tab${area === a ? ' filter-tab-active' : ''}`}
-            onClick={() => setArea(a)}
-          >
-            {a ?? 'All'}
-          </button>
-        ))}
-      </div>
-      <div className="picker-list">
-        {library === null ? <p className="section-sub">Loading library…</p> : null}
-        {library && shown.length === 0 ? <p className="section-sub">No exercises match “{query}”.</p> : null}
-        {shown.map((ex) => {
-          const added = chosen.has(ex.id);
-          return (
-            <div key={ex.id} className="picker-row">
-              <span className="program-swatch" style={{ background: ex.accent_color ?? 'var(--teal)' }} />
-              <div className="program-name">
-                <div className="program-title">{ex.name}</div>
-                <div className="cell-sub">
-                  {ex.body_area} · {ex.default_sets} × {ex.default_reps} · ~{ex.est_minutes ?? 5} min ·{' '}
-                  {ex.sensor_mode === 'tilt' ? 'tilt' : 'rotation'}
-                </div>
-              </div>
-              <button
-                className={added ? 'btn-secondary btn-small' : 'btn-accent btn-small'}
-                disabled={added}
-                onClick={() => onAdd(ex)}
-                aria-label={added ? `${ex.name} added` : `Add ${ex.name}`}
-              >
-                {added ? <Check size={14} /> : <Plus size={14} />}
-                {added ? 'Added' : 'Add'}
-              </button>
-            </div>
-          );
-        })}
-      </div>
-      <div className="modal-actions">
-        <button className="btn-primary btn-inline" onClick={onClose}>
-          Done
-        </button>
-      </div>
-    </Modal>
-  );
-}
-
-/**
- * Add or edit a manual activity: anything the app can't motion-track (a walk, a stretch with a band,
- * icing). The patient sees it in Today's Program and just ticks it off.
- */
-function ManualActivityModal({
-  initial,
-  patientFirstName,
-  onSave,
-  onClose,
-}: {
-  initial: ManualFields | null;
-  patientFirstName: string;
-  onSave: (fields: ManualFields) => void;
-  onClose: () => void;
-}) {
-  const [name, setName] = useState(initial?.name ?? '');
-  const [instructions, setInstructions] = useState(initial?.instructions ?? '');
-
-  function submit(e: React.FormEvent) {
-    e.preventDefault();
-    if (!name.trim()) return;
-    onSave({ name: name.trim(), instructions: instructions.trim() });
-  }
-
-  return (
-    <Modal title={initial ? 'Edit manual activity' : 'Add a manual activity'} onClose={onClose}>
-      <form onSubmit={submit}>
-        <p className="modal-text">
-          For anything the app doesn't track with motion sensors. {patientFirstName} will see it in Today's Program and
-          check it off once it's done.
-        </p>
-        <div className="field">
-          <label htmlFor="manual-name">Activity</label>
-          <input
-            id="manual-name"
-            required
-            autoFocus
-            maxLength={MANUAL_NAME_MAX}
-            placeholder="e.g. Walk for 10 minutes"
-            value={name}
-            onChange={(e) => setName(e.target.value)}
-          />
-        </div>
-        <div className="field">
-          <label htmlFor="manual-instructions">Instructions (optional)</label>
-          <textarea
-            id="manual-instructions"
-            rows={4}
-            maxLength={MANUAL_INSTRUCTIONS_MAX}
-            placeholder="e.g. Green band, 3 sets of 12. Keep your elbows close to your sides."
-            value={instructions}
-            onChange={(e) => setInstructions(e.target.value)}
-          />
-          <div className="field-hint">
-            {instructions.length}/{MANUAL_INSTRUCTIONS_MAX}
-          </div>
-        </div>
-        <div className="modal-actions">
-          <button type="button" className="btn-secondary" onClick={onClose}>
-            Cancel
-          </button>
-          <button className="btn-accent" disabled={!name.trim()}>
-            <Check size={15} />
-            {initial ? 'Update activity' : 'Add activity'}
-          </button>
-        </div>
-      </form>
-    </Modal>
   );
 }

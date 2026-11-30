@@ -3,18 +3,48 @@ import { supabase } from './supabase';
 /** Base URL of the Flask backend (same one the iOS app's health checks hit). */
 const API_BASE = import.meta.env.VITE_API_BASE_URL ?? '';
 
+const OFFLINE = "We couldn't reach the server. Check your connection and try again.";
+const TOO_SLOW = 'The server is taking too long to answer. It may be waking up — please try again in a minute.';
+/** The free Render server sleeps when idle and can take up to about a minute to wake; never wait forever. */
+const REQUEST_TIMEOUT_MS = 60_000;
+
+async function fetchWithTimeout(url: string, init: RequestInit): Promise<Response> {
+  const ctrl = new AbortController();
+  const timer = setTimeout(() => ctrl.abort(), REQUEST_TIMEOUT_MS);
+  try {
+    return await fetch(url, { ...init, signal: ctrl.signal });
+  } catch (e) {
+    throw new Error(ctrl.signal.aborted ? TOO_SLOW : OFFLINE, { cause: e });
+  } finally {
+    clearTimeout(timer);
+  }
+}
+
 export interface SignUpInput {
-  officeName: string;
   firstName: string;
   lastName: string;
   email: string;
   password: string;
+  /** join = an existing office (needs its code), create = a new office, none = skip for now. */
+  officeMode: 'join' | 'create' | 'none';
+  officeCode: string;
+  officeName: string;
 }
 
-export async function provisionTherapist(input: SignUpInput): Promise<{ error: string | null }> {
+export interface SignUpResult {
+  error: string | null;
+  /** Set when a new office was created: share its join code with colleagues. */
+  office?: { name: string; join_code: string } | null;
+}
+
+/**
+ * Create a clinician account. It starts unconfirmed: Supabase emails a confirmation link, and the account
+ * can't sign in until it's clicked (code review H1). The server's error messages are written for people.
+ */
+export async function provisionTherapist(input: SignUpInput): Promise<SignUpResult> {
   if (!API_BASE) return { error: 'The portal is not connected to the server yet.' };
   try {
-    const resp = await fetch(`${API_BASE}/admin/therapists`, {
+    const resp = await fetchWithTimeout(`${API_BASE}/admin/therapists`, {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify({
@@ -22,26 +52,15 @@ export async function provisionTherapist(input: SignUpInput): Promise<{ error: s
         password: input.password,
         first_name: input.firstName.trim(),
         last_name: input.lastName.trim(),
-        office_name: input.officeName.trim(),
+        office_code: input.officeMode === 'join' ? input.officeCode.trim() : undefined,
+        office_name: input.officeMode === 'create' ? input.officeName.trim() : undefined,
       }),
     });
-    if (resp.status === 201) return { error: null };
     const body = await resp.json().catch(() => ({}));
-    if (resp.status === 400 && typeof body.error === 'string') {
-      // Validation errors are fine to show as-is; Supabase auth errors (e.g. "already
-      // registered") come through the same field.
-      const msg = body.error.toLowerCase();
-      if (msg.includes('already') && msg.includes('regist')) {
-        return { error: 'An account with that email already exists. Try signing in instead.' };
-      }
-      if (msg.includes('password')) {
-        return { error: 'Please choose a longer password (6 or more characters).' };
-      }
-      return { error: 'Please fill in every field.' };
-    }
-    return { error: 'Something went wrong creating your account. Please try again.' };
-  } catch {
-    return { error: "We couldn't reach the server. Check your connection and try again." };
+    if (resp.status === 201) return { error: null, office: body.office ?? null };
+    return { error: typeof body.error === 'string' ? body.error : 'Something went wrong creating your account. Please try again.' };
+  } catch (e) {
+    return { error: e instanceof Error ? e.message : OFFLINE };
   }
 }
 
@@ -56,7 +75,6 @@ export interface Invitation {
   code: string;
   status: string;
   display_status: InviteDisplayStatus;
-  existing_patient: boolean;
   email_sent_at: string | null;
   created_at: string;
   expires_at: string;
@@ -67,14 +85,19 @@ export interface DeliveryInfo {
   email_sent: boolean;
   /** null when sent; "not_configured" when the server has no RESEND_API_KEY; otherwise why sending failed. */
   email_error: string | null;
-  push_sent: boolean;
-  existing_patient: boolean;
   invite_link: string;
 }
 
 export interface Colleague {
   id: string;
   name: string;
+}
+
+export interface Office {
+  id: string;
+  name: string | null;
+  /** Colleagues enter this when they create their account to join the office. */
+  join_code: string | null;
 }
 
 type ApiResult<T> = { data: T | null; error: string | null };
@@ -85,7 +108,7 @@ async function authed<T>(path: string, init: RequestInit = {}): Promise<ApiResul
     const { data: s } = await supabase.auth.getSession();
     const token = s.session?.access_token;
     if (!token) return { data: null, error: 'Your session expired. Please sign in again.' };
-    const resp = await fetch(`${API_BASE}${path}`, {
+    const resp = await fetchWithTimeout(`${API_BASE}${path}`, {
       ...init,
       headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${token}`, ...(init.headers ?? {}) },
     });
@@ -94,8 +117,8 @@ async function authed<T>(path: string, init: RequestInit = {}): Promise<ApiResul
       return { data: null, error: typeof body.error === 'string' ? body.error : 'Something went wrong. Please try again.' };
     }
     return { data: body as T, error: null };
-  } catch {
-    return { data: null, error: "We couldn't reach the server. Check your connection and try again." };
+  } catch (e) {
+    return { data: null, error: e instanceof Error ? e.message : OFFLINE };
   }
 }
 
@@ -113,7 +136,7 @@ export const resendInvitation = (id: string) =>
 export const revokeInvitation = (id: string) =>
   authed<{ invitation: Invitation }>(`/therapist/invitations/${id}/revoke`, { method: 'POST' });
 
-export const listColleagues = () => authed<{ colleagues: Colleague[] }>('/therapist/colleagues');
+export const listColleagues = () => authed<{ colleagues: Colleague[]; office: Office | null }>('/therapist/colleagues');
 
 export const transferPatient = (patientId: string, toTherapistId: string) =>
   authed<{ ok: boolean }>(`/therapist/patients/${patientId}/transfer`, {
@@ -182,6 +205,8 @@ export interface RecentSession {
   reps_completed: number | null;
   target_reps_total: number | null;
   avg_rom_degrees: number | null;
+  /** 0–100 (sessions recorded before form scoring have none). */
+  form_score?: number | null;
   duration_seconds: number | null;
   completed: boolean;
   /** A manual activity the patient checked off (no reps / range / time). */

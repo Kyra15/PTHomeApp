@@ -2,6 +2,7 @@ import React, { createContext, useCallback, useContext, useEffect, useMemo, useS
 import type { Session } from '@supabase/supabase-js';
 import { supabase, supabaseConfigured } from '../lib/supabase';
 import { provisionTherapist } from '../lib/api';
+import type { SignUpInput, SignUpResult } from '../lib/api';
 
 type Result = { error: string | null };
 
@@ -12,7 +13,8 @@ interface AuthValue {
   loading: boolean;
   firstName: string | null;
   signIn: (email: string, password: string) => Promise<Result>;
-  signUp: (input: { officeName: string; firstName: string; lastName: string; email: string; password: string }) => Promise<Result>;
+  /** Creates the account; it can sign in once the emailed confirmation link is clicked. */
+  signUp: (input: SignUpInput) => Promise<SignUpResult>;
   signOut: () => Promise<void>;
 }
 
@@ -70,6 +72,9 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
           if (error.message.toLowerCase().includes('network') || error.message.toLowerCase().includes('fetch')) {
             return { error: OFFLINE };
           }
+          if (error.message.toLowerCase().includes('not confirmed')) {
+            return { error: 'Please confirm your email first: open the link we emailed you, then sign in.' };
+          }
           // Covers "invalid login credentials" and any other auth error with one generic message.
           return { error: BLOCKED_OR_WRONG };
         }
@@ -83,15 +88,7 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
     [rejectIfNotActiveTherapist],
   );
 
-  const signUp = useCallback(
-    async (input: { officeName: string; firstName: string; lastName: string; email: string; password: string }): Promise<Result> => {
-      const { error } = await provisionTherapist(input);
-      if (error) return { error };
-      // Account now exists server-side; sign in to start the session.
-      return signIn(input.email, input.password);
-    },
-    [signIn],
-  );
+  const signUp = useCallback((input: SignUpInput): Promise<SignUpResult> => provisionTherapist(input), []);
 
   const signOut = useCallback(async () => {
     await supabase.auth.signOut();
@@ -106,6 +103,8 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
   return <AuthContext.Provider value={value}>{children}</AuthContext.Provider>;
 }
 
+// The provider and its hook belong together; a hook export doesn't affect fast refresh in practice.
+// eslint-disable-next-line react/only-export-components
 export function useAuth(): AuthValue {
   const ctx = useContext(AuthContext);
   if (!ctx) throw new Error('useAuth must be used inside <AuthProvider>');

@@ -1,7 +1,8 @@
 import { useCallback, useEffect, useMemo, useState } from 'react';
 import { Copy, Plus, RefreshCw, XCircle } from 'lucide-react';
 import { AppShell } from '../components/AppShell';
-import { InviteModal, emailProblem } from '../components/InviteModal';
+import { InviteModal } from '../components/InviteModal';
+import { emailProblem } from '../lib/inviteText';
 import { InviteStatusPill } from '../components/InviteStatusPill';
 import { formatCode, listInvitations, resendInvitation, revokeInvitation } from '../lib/api';
 import type { Invitation } from '../lib/api';
@@ -32,18 +33,24 @@ export function InvitationsPage() {
   const [showInvite, setShowInvite] = useState(false);
   const [busyId, setBusyId] = useState<string | null>(null);
 
-  const load = useCallback(async () => {
-    const { data, error: err } = await listInvitations();
+  const apply = useCallback(({ data, error: err }: Awaited<ReturnType<typeof listInvitations>>) => {
     if (err) setError(err);
     else {
       setError(null);
       setInvites(data?.invitations ?? []);
     }
   }, []);
+  const load = useCallback(() => listInvitations().then(apply), [apply]);
 
   useEffect(() => {
-    load();
-  }, [load]);
+    let cancelled = false;
+    listInvitations().then((res) => {
+      if (!cancelled) apply(res);
+    });
+    return () => {
+      cancelled = true;
+    };
+  }, [apply]);
 
   const counts = useMemo(() => {
     const c: Record<Tab, number> = { all: 0, pending: 0, 'not-accepted': 0, activated: 0 };
@@ -158,7 +165,6 @@ export function InvitationsPage() {
                     <td>
                       <div className="name">{inv.patient_name || inv.email}</div>
                       {inv.patient_name ? <div className="cell-sub">{inv.email}</div> : null}
-                      {inv.existing_patient ? <div className="cell-sub">Already uses Kinetic</div> : null}
                     </td>
                     <td>
                       <InviteStatusPill status={inv.display_status} />

@@ -1,6 +1,6 @@
 import { useState } from 'react';
 import type { FormEvent } from 'react';
-import { Link, Navigate } from 'react-router-dom';
+import { Link, Navigate, useSearchParams } from 'react-router-dom';
 import { useAuth } from '../auth/AuthContext';
 import { Logo } from '../components/Logo';
 
@@ -10,6 +10,9 @@ export function SignInPage() {
   const [password, setPassword] = useState('');
   const [error, setError] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
+  // Supabase's confirmation link brings new clinicians back here with ?confirmed=1.
+  const [params] = useSearchParams();
+  const justConfirmed = params.get('confirmed') === '1';
 
   if (session) return <Navigate to="/" replace />;
 
@@ -44,6 +47,11 @@ export function SignInPage() {
         <form className="auth-form" onSubmit={handleSubmit}>
           <h2>Sign in</h2>
           <p className="subtitle">For licensed physical therapists and care teams.</p>
+          {justConfirmed && !error ? (
+            <div className="notice-banner" role="status">
+              Your email is confirmed. Sign in to get started.
+            </div>
+          ) : null}
           {error ? (
             <div className="error-banner" role="alert" aria-live="polite">
               {error}

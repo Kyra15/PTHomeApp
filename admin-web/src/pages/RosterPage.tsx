@@ -8,6 +8,8 @@ import { StatusPill } from '../components/StatusPill';
 import { Avatar } from '../components/Avatar';
 import { InviteModal } from '../components/InviteModal';
 import { TransferModal } from '../components/TransferModal';
+import { OfficeCard } from '../components/OfficeCard';
+import { useSlowHint } from '../lib/useSlowHint';
 import { formatDays, formatShortDate, listInvitations, listPatients } from '../lib/api';
 import type { RosterPatient } from '../lib/api';
 
@@ -58,6 +60,7 @@ export function RosterPage() {
   }, [session, reloadKey]);
 
   const navigate = useNavigate();
+  const slow = useSlowHint(patients === null && !error);
 
   function displayName(p: Patient): string {
     if (p.first_name || p.last_name) return [p.first_name, p.last_name].filter(Boolean).join(' ');
@@ -117,8 +120,12 @@ export function RosterPage() {
         </Link>
       </div>
 
+      <OfficeCard />
+
       {patients === null && !error ? (
-        <p style={{ color: 'var(--text-secondary)' }}>Loading patients…</p>
+        <p style={{ color: 'var(--text-secondary)' }}>
+          {slow ? 'Waking up the server. This can take up to a minute the first time each day…' : 'Loading patients…'}
+        </p>
       ) : null}
 
       {filtered && filtered.length === 0 && patients && patients.length === 0 ? (

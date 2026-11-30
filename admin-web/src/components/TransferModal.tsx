@@ -43,7 +43,7 @@ export function TransferModal({ patientId, patientName, onClose, onTransferred }
     <Modal title={`Transfer ${patientName}`} onClose={onClose}>
       <p className="modal-text">
         They'll move to the therapist you pick, along with the exercises you prescribed. Other doctors treating
-        this patient aren't affected. The patient gets a notification.
+        this patient aren't affected. The patient sees their new care team in the app.
       </p>
       {error ? (
         <div className="error-banner" role="alert">
@@ -53,7 +53,8 @@ export function TransferModal({ patientId, patientName, onClose, onTransferred }
       {colleagues === null ? <p className="modal-text">Loading therapists…</p> : null}
       {colleagues && colleagues.length === 0 ? (
         <p className="modal-text">
-          There are no other active therapists in your office yet. Ask your administrator to add them to your office.
+          There are no other active therapists in your office yet. Colleagues join your office by entering its code
+          when they create their account. You'll find the code on the Patients page.
         </p>
       ) : null}
       {colleagues && colleagues.length > 0 ? (
