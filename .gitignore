@@ -52,3 +52,6 @@ htmlcov/
 *.diff
 *.rej
 *.orig
+
+# Claude Code: personal settings stay local (Spec Kit skills in .claude/skills/ are shared)
+.claude/settings.local.json
