@@ -165,3 +165,53 @@ export const saveSession = (body: SessionUpload) =>
     method: 'POST',
     body: JSON.stringify(body),
   });
+
+// ---------- Progress (F08, specs/001-patient-progress) ----------
+
+export type ProgressRange = 'week' | 'month' | 'all';
+
+export interface TrendPoint {
+  start: string;
+  end: string;
+  /** null = no measurements in this stretch: drawn as a gap, never filled in. */
+  avg_rom_deg: number | null;
+}
+
+export interface RomTrend {
+  exercise_id: string;
+  exercise_name: string;
+  measured_sessions: number;
+  /** Last measured session minus the first in the period; null with fewer than two. */
+  change_deg: number | null;
+  points: TrendPoint[];
+}
+
+export interface ProgressSession {
+  id: string;
+  local_date: string;
+  completed_at: string | null;
+  exercise_name: string;
+  duration_seconds: number | null;
+  reps_completed: number | null;
+  target_reps_total: number | null;
+  /** false = ended early. */
+  completed: boolean;
+  /** A check-off activity from the care team (no motion tracking). */
+  manual: boolean;
+}
+
+export interface ProgressResponse {
+  date: string;
+  range: ProgressRange;
+  from: string;
+  days: number;
+  has_history: boolean;
+  adherence_pct: number | null;
+  form_score_avg: number | null;
+  rom_trends: RomTrend[];
+  sessions: ProgressSession[];
+  sessions_total: number;
+}
+
+export const getProgress = (range: ProgressRange) =>
+  authed<ProgressResponse>(`/patient/progress?date=${localDateString()}&range=${range}`);

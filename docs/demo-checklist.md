@@ -290,7 +290,9 @@ Press Ctrl+C in each terminal. Next time, run only the **Every time** commands.
 6. **Do the session (app)** — pull down to refresh → *Start Today's Session* → *Start Exercise* → hold still for the
    3-second calibration → do the reps; the app counts them out loud. After each exercise the summary says
    "Saved. Your care team can see this session." → *Next: …*.
-7. **Doctor sees it (portal)** — refresh: roster shows *On track*, adherence and *Last session: Today*; open the
+7. **Patient sees progress (app)** — back on the home screen tap *Your Progress*: adherence, form score, the
+   range-of-motion trend and the session just done. Switch *Week* / *Month* / *All time*.
+8. **Doctor sees it (portal)** — refresh: roster shows *On track*, adherence and *Last session: Today*; open the
    patient for streak, adherence and the Recent sessions table (reps, average range of motion, time).
 
 ## Shortcut: link an existing app account to a doctor (SQL)

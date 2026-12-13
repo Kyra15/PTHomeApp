@@ -9,6 +9,11 @@ Patient (iPhone app):
   GET  /patient/today?date=YYYY-MM-DD the day's due exercises + dashboard numbers (F03/F04). `date` is
                                       the PHONE's local date; the server falls back to its own UTC date.
   GET  /patient/schedule?date=…       just the exercises due that day (task 2.2's contract)
+  GET  /patient/progress?date=…&range=week|month|all
+                                      read-only progress for the Progress screen (F08): adherence, average
+                                      form score, range-of-motion trend per exercise (gaps stay gaps) and
+                                      the session list (newest first, max 50). Default range: month. See
+                                      app/progress.py and specs/001-patient-progress/contracts/.
   POST /patient/sessions              save a finished (or ended-early) session to exercise_logs.
                                       Send "client_session_id" (a UUID made on the phone) so a retry
                                       after a dropped connection never saves the session twice.
@@ -24,9 +29,10 @@ from datetime import date, timedelta
 
 from flask import Blueprint, g, jsonify, request
 
+from .. import progress as prog
 from .. import schedule as sch
 from ..auth import display_name, require_role
-from ..common import EXERCISE_COLUMNS, exercise_public, is_library, is_manual, parse_date, parse_today
+from ..common import EXERCISE_COLUMNS, LOG_COLUMNS, exercise_public, is_library, is_manual, parse_date, parse_today
 
 bp = Blueprint("program", __name__)
 
@@ -169,6 +175,37 @@ def patient_today():
             "rom_change_deg": sch.rom_change(logs, day),
         },
     )
+
+
+# ---------- progress (F08) ----------
+@bp.get("/patient/progress")
+@require_role("patient")
+def patient_progress():
+    """Only ever reads the signed-in patient's own rows, and never writes anything."""
+    day = parse_date(request.args.get("date"))
+    if day is None:
+        return jsonify(error="date must be YYYY-MM-DD"), 400
+    rng = request.args.get("range") or prog.DEFAULT_RANGE
+    if rng not in prog.RANGES:
+        return jsonify(error="range must be week, month or all"), 400
+
+    uid = g.profile["id"]
+    plans = g.client.table("plans").select("*").eq("patient_id", uid).execute().data or []
+    since = day - timedelta(days=prog.MAX_HISTORY_DAYS - 1)
+    logs = (
+        g.client.table("exercise_logs").select(LOG_COLUMNS)
+        .eq("patient_id", uid).gte("local_date", since.isoformat()).execute().data
+        or []
+    )
+    has_history = bool(logs) or bool(
+        g.client.table("exercise_logs").select("id").eq("patient_id", uid).limit(1).execute().data
+    )
+    ex_ids = sorted({p["exercise_id"] for p in plans} | {lg["exercise_id"] for lg in logs if lg.get("exercise_id")})
+    exercises = {}
+    if ex_ids:
+        for e in g.client.table("exercises").select(EXERCISE_COLUMNS).in_("id", ex_ids).execute().data or []:
+            exercises[e["id"]] = e
+    return jsonify(has_history=has_history, **prog.summary(rng, day, plans, logs, exercises))
 
 
 # ---------- session logging ----------

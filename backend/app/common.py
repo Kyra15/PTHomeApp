@@ -1,10 +1,15 @@
-"""Helpers shared by more than one blueprint (dates, exercise rows)."""
+"""Helpers shared by more than one blueprint (dates, exercise and session rows)."""
 from datetime import date, datetime, timezone
 
 EXERCISE_COLUMNS = (
     "id, slug, name, body_area, description, instructions, positioning_tip, sensor_mode, diagram, "
     "default_sets, default_reps, target_angle_deg, return_angle_deg, target_rotation_deg, est_minutes, "
     "difficulty, equipment, tags, accent_color, active, created_by"
+)
+# One session row of public.exercise_logs, as the patient and clinician views read it.
+LOG_COLUMNS = (
+    "id, plan_id, exercise_id, local_date, completed, completed_at, reps_completed, sets_completed, "
+    "target_sets, target_reps, avg_rom_degrees, form_score, duration_seconds"
 )
 MANUAL = "manual"  # sensor_mode of a clinician-written activity the patient just checks off
 

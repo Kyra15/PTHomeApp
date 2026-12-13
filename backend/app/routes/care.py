@@ -35,17 +35,13 @@ from flask import Blueprint, current_app, g, jsonify, request
 
 from .. import schedule as sch
 from ..auth import display_name, require_role
-from ..common import EXERCISE_COLUMNS, exercise_public, is_library, is_manual, parse_date, parse_today
+from ..common import EXERCISE_COLUMNS, LOG_COLUMNS, exercise_public, is_library, is_manual, parse_date, parse_today
 
 bp = Blueprint("care", __name__)
 
 MAX_SETS, MAX_REPS, MAX_ITEMS = 10, 50, 20
 MAX_MANUAL_NAME, MAX_MANUAL_INSTRUCTIONS = 80, 500
 RECENT_SESSIONS = 15
-LOG_COLUMNS = (
-    "id, plan_id, exercise_id, local_date, completed, completed_at, reps_completed, sets_completed, "
-    "target_sets, target_reps, avg_rom_degrees, form_score, duration_seconds"
-)
 NOT_FOUND = "That patient isn't on your caseload."
 
 
