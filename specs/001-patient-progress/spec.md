@@ -6,13 +6,7 @@
 
 **Status**: Ready for planning
 
-**Input**: User description: "Patients can only see today's program and a 30-day adherence number on the
-home screen, so they can't tell whether they're actually getting better or keeping up over time. Add a
-Progress screen to the patient app that shows, for the last week, month, or all time: how much of their
-assigned program they completed, how their range of motion has changed for each exercise, their average
-form score, and a list of their past sessions. Seeing real improvement keeps patients motivated to keep
-doing their exercises at home, which is the whole point of Kinetic. This is feature F08 in docs/features.md
-and Flow 4 in docs/user-flows.md."
+**Input**: Patients can only see current programs, so they can't see improvement or progress over time. Add a review page to help users with that. This would help users stay active and see their actual progress, boosting motivation or demonstrating to clinicians what changes need to be made.
 
 ## User Scenarios & Testing *(mandatory)*
 
