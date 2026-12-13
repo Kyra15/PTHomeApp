@@ -2,7 +2,7 @@ import React, { useCallback, useEffect, useRef, useState } from 'react';
 import { ActivityIndicator, Alert, AppState, Pressable, RefreshControl, ScrollView, StyleSheet, Text, View } from 'react-native';
 import { SafeAreaView } from 'react-native-safe-area-context';
 import { useFocusEffect } from '@react-navigation/native';
-import { Bell, Check, ChevronRight, PartyPopper, Play, Target, TrendingUp, X, Zap } from 'lucide-react-native';
+import { Bell, ChartColumn, Check, ChevronRight, PartyPopper, Play, Target, TrendingUp, X, Zap } from 'lucide-react-native';
 import type { LucideIcon } from 'lucide-react-native';
 import type { NativeStackScreenProps } from '@react-navigation/native-stack';
 import { RootStackParamList } from '../navigation/types';
@@ -246,6 +246,8 @@ export function DashboardScreen({ navigation }: Props) {
         )}
       </ScrollView>
       <View style={styles.buttons}>
+        <BigButton label="Your Progress" variant="secondary" icon={ChartColumn} onPress={() => navigation.navigate('Progress')} />
+        <View style={{ height: spacing.xs }} />
         <BigButton label="Exercise Library" variant="secondary" onPress={() => navigation.navigate('Home')} />
       </View>
     </SafeAreaView>

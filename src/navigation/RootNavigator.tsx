@@ -13,6 +13,7 @@ import { ExerciseScreen } from '../screens/ExerciseScreen';
 import { CompleteScreen } from '../screens/CompleteScreen';
 import { ConnectScreen } from '../screens/ConnectScreen';
 import { SensorCheckScreen } from '../screens/SensorCheckScreen';
+import { ProgressScreen } from '../screens/ProgressScreen';
 
 const AuthStack = createNativeStackNavigator<AuthStackParamList>();
 const AppStack = createNativeStackNavigator<RootStackParamList>();
@@ -36,6 +37,7 @@ export function RootNavigator() {
       <AppStack.Screen name="Exercise" component={ExerciseScreen} />
       <AppStack.Screen name="Complete" component={CompleteScreen} />
       <AppStack.Screen name="Connect" component={ConnectScreen} />
+      <AppStack.Screen name="Progress" component={ProgressScreen} />
       <AppStack.Screen name="SensorCheck" component={SensorCheckScreen} />
     </AppStack.Navigator>
   ) : (
