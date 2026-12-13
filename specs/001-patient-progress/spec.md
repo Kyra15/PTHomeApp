@@ -113,7 +113,8 @@ periods and confirm the numbers and the session list change to match.
 
 - **FR-001**: Patients MUST be able to open a Progress screen from the home screen.
 - **FR-002**: The Progress screen MUST offer three periods: Week (last 7 days), Month (last 30 days) and All
-  time (since the patient's first scheduled day, up to the last 12 months). Month MUST be selected by default.
+  time (since the patient's first scheduled day or first session, whichever is earlier, up to the last 12
+  months). Month MUST be selected by default.
 - **FR-003**: For the selected period the screen MUST show adherence: completed scheduled exercises divided by
   scheduled exercises, as a whole percentage, using the same rules as the home screen (today counts only once
   it's complete; ended-early sessions don't count as done).
