@@ -206,6 +206,9 @@ to keep doing my exercises.
 
 **Name:** Progress & Adherence History
 
+**Status:** Built Dec 13, 2026 ([spec](../specs/001-patient-progress/spec.md)). Form score is shown as an
+average for the period; a separate form-score trend chart is deferred.
+
 **User goal:** As a patient, I want to see how I'm trending over time, so I can tell whether
 I'm improving and stay motivated.
 

@@ -75,9 +75,9 @@ scheduled days.
 
 - user - opens the app
 - app - displays the Home Dashboard, including current streak [F03] [F07]
-- user - navigates to the Progress tab
-- app - displays adherence percentage, range-of-motion trend chart, form-score trend, and a
-  list of recent sessions [F08]
+- user - taps *Your Progress* on the Home Dashboard
+- app - displays adherence percentage, average form score, a range-of-motion trend chart per
+  exercise, and a list of recent sessions [F08]
 - user - selects a time range (week / month / all time)
 - app - updates the charts to reflect the selected range [F08]
 

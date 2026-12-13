@@ -21,7 +21,7 @@ Task,Milestone,Effort (hrs),Dependencies,Target Date,Related Features,Definition
 3.3 Program assignment editor,M3 Admin Portal,8,3.2,2026-11-22,F10,"Program built/saved, zero-exercise save blocked, appears in app next scheduled day",Done
 3.4 Patient Detail & Progress Review,M3 Admin Portal,5,3.1,2026-11-24,F12,Detail view shows profile/program/stats/chart/sessions with empty state before sessions,Done
 3.5 Session Data Review,M3 Admin Portal,8,"2.5,2.6,3.4",2026-12-01,F13,Rep-by-rep chart with flagged deviations explained; clinical note persists,Partial (recent sessions with reps/range/form; no per-rep view)
-3.6 Patient Progress & Adherence History,M3 Admin Portal,5,2.6,2026-12-01,F08,"Progress tab shows adherence/ROM/form trends filterable by range, from seeded sessions",Partial (stats; no history chart)
+3.6 Patient Progress & Adherence History,M3 Admin Portal,5,2.6,2026-12-01,F08,"Progress tab shows adherence/ROM/form trends filterable by range, from seeded sessions",Done Dec 13 (patient Progress screen; form-score trend deferred; specs/001-patient-progress)
 3.7 Milestone review,M3 Admin Portal,2,all above,2026-12-02,-,Full admin loop works end to end,Not started
 4.1 Bug bash & edge cases,M4 Polish,5,M1-M3 complete,2026-12-04,all,"Edge cases from features.md spot-checked, not just happy path",Not started
 4.2 Realistic demo data,M4 Polish,2,4.1,2026-12-04,all,3-4 demo patients with realistic varied history,Not started

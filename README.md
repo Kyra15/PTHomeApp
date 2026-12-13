@@ -38,7 +38,7 @@ is explicitly excluded from this first release.
 
 | Piece | Choice | Status |
 |---|---|---|
-| Patient app | React Native (Expo), iOS-only for the MVP | Sign-in, doctor invites, today's program, live motion tracking, session saving |
+| Patient app | React Native (Expo), iOS-only for the MVP | Sign-in, doctor invites, today's program, live motion tracking, session saving, Progress screen |
 | Backend | Flask (Python), deployed on Render | Accounts, invitations/linking, programs, schedule, sessions |
 | Database & auth | Supabase (Postgres + Row Level Security) | 9 migrations; clients can only read, every write goes through the API |
 | Admin portal | React + Vite web app (`admin-web/`) | Sign-up/in, roster, invitations, transfers, exercise library, program editor |
@@ -53,6 +53,9 @@ As of Nov 30, 2026: milestones 1–3 are done (foundation, the patient exercise 
 portal), plus extras beyond the plan (email invitations, multi-clinician care teams, transfers, manual
 activities). Push reminders (2.7) were cut. Milestone 4 (polish, Dec 4–8) is next, then the demo the week of
 Dec 14. The plan, task list and the record of what changed are in [`docs/project-plan/`](./docs/project-plan/).
+Dec 13: the patient Progress screen (F08) was added through Spec Kit; its spec, plan and tasks are in
+[`specs/001-patient-progress/`](./specs/001-patient-progress/), and the project's rules are in
+[`.specify/memory/constitution.md`](./.specify/memory/constitution.md).
 
 A full code review was done on Nov 22 and every finding was fixed on Nov 30; see
 [`docs/code-review/`](./docs/code-review/).
